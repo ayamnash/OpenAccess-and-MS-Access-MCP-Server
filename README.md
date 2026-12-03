@@ -1,4 +1,4 @@
-# OpenAccess & MS Access MCP Server (v2.1)
+# OpenAccess & MS Access MCP Server
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![FastMCP](https://img.shields.io/badge/MCP-FastMCP-10B981)](https://github.com/jlowin/fastmcp)
