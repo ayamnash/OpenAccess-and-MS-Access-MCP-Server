@@ -50,6 +50,10 @@ Build a complete, production-ready, single-file OpenAccess Studio application da
 ### Final Output
 Return a concise summary listing: database path, tables & row counts, saved queries, forms, reports, VBA modules, startup config, and validation results (confirming 0 errors).
 
+
+end prompt
+---
+
 ## Table of Contents
 
 - [Key Features](#key-features)
