@@ -920,7 +920,8 @@ def oa_get_form(db_name: str, form_name: str) -> dict:
 
 @mcp.tool()
 def oa_save_form(db_name: str, form_name: str, definition: Any) -> dict:
-    """Save an OpenAccess form definition (JSON schema v3) directly into OA_SysAppStore (with auto-snapshot)."""
+    """Save an OpenAccess form definition (JSON schema v3) directly into OA_SysAppStore (with auto-snapshot).
+    IMPORTANT: All dimensions (width, section height, control left/top/width/height) MUST be in CSS Pixels (NOT MS Access Twips; 1 px = 15 twips). Typical form width is 756-1100 px and control height is 24-36 px."""
     return oa_tools.save_oa_form(get_db_path(db_name), form_name, definition)
 
 
@@ -1198,7 +1199,8 @@ def oa_clone_access_report(
 
 @mcp.tool()
 def oa_create_form_from_spec(db_name: str, form_name: str, spec: Any) -> dict:
-    """Create a complete OpenAccess Form (schema v3, supports bgEffect & TreeView Print) directly in OA_SysAppStore."""
+    """Create a complete OpenAccess Form (schema v3, supports bgEffect & TreeView Print) directly in OA_SysAppStore.
+    IMPORTANT: All dimensions in spec (width, sections.*.height, controls[*].left/top/width/height) MUST be in CSS Pixels (NOT MS Access Twips; 1 px = 15 twips). Typical form width is 756-1100 px and control height is 24-36 px."""
     path = get_db_path(db_name)
     if isinstance(spec, str):
         spec = json.loads(spec)
@@ -1346,3 +1348,4 @@ def oa_validate_app_object(db_name: str, object_name: str, object_type: str = "F
 
 if __name__ == "__main__":
     mcp.run()
+

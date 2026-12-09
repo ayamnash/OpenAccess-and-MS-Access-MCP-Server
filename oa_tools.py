@@ -658,6 +658,58 @@ def get_oa_form(db_path: str, form_name: str) -> Dict[str, Any]:
     return {"success": False, "error": f"Form '{clean_name}' not found in {EMBEDDED_APP_TABLE}."}
 
 
+def _normalize_form_twips_to_px(form_def: Dict[str, Any]) -> bool:
+    """Detect MS Access Twips dimensions (15 twips = 1 px) and normalize them to pixels in-place."""
+    if not isinstance(form_def, dict):
+        return False
+
+    width_val = form_def.get("width", 0) or 0
+    sections = form_def.get("sections") if isinstance(form_def.get("sections"), dict) else {}
+    controls = form_def.get("controls") if isinstance(form_def.get("controls"), list) else []
+
+    max_sec_h = max(
+        [int(v.get("height", 0) or 0) for v in sections.values() if isinstance(v, dict)] + [0]
+    )
+    max_ctrl_dim = max(
+        [
+            max(
+                int(c.get("left", 0) or 0),
+                int(c.get("top", 0) or 0),
+                int(c.get("width", 0) or 0),
+                int(c.get("height", 0) or 0),
+            )
+            for c in controls
+            if isinstance(c, dict)
+        ] + [0]
+    )
+
+    # Heuristic: values >= 3000px width or >= 2500px section/control indicate MS Access Twips
+    is_twips = (int(width_val) >= 3000) or (max_sec_h >= 2500) or (max_ctrl_dim >= 3000)
+    if not is_twips:
+        return False
+
+    if int(width_val) >= 1800:
+        form_def["width"] = max(360, _snap12(int(round(int(width_val) / 15.0))))
+
+    for sec_v in sections.values():
+        if isinstance(sec_v, dict):
+            sh = int(sec_v.get("height", 0) or 0)
+            # Only scale section heights that are in Twips (>= 180); keep default pixel heights (e.g. 24, 48)
+            if sh >= 180:
+                sec_v["height"] = max(24, _snap12(int(round(sh / 15.0))))
+
+    for c in controls:
+        if not isinstance(c, dict):
+            continue
+        for key, min_v in (("left", 0), ("top", 0), ("width", 24), ("height", 18)):
+            if key in c and isinstance(c[key], (int, float)):
+                val = int(c[key])
+                if val > 0:
+                    c[key] = max(min_v, int(round(val / 15.0)))
+
+    return True
+
+
 def save_oa_form(db_path: str, form_name: str, definition: Any) -> Dict[str, Any]:
     """Save an OpenAccess form definition (JSON schema v3) directly into OA_SysAppStore."""
     clean_name = sanitize_oa_name(form_name)
@@ -674,6 +726,8 @@ def save_oa_form(db_path: str, form_name: str, definition: Any) -> Dict[str, Any
     definition.setdefault("schemaVersion", 3)
     if not isinstance(definition.get("controls"), list):
         definition["controls"] = []
+
+    _normalize_form_twips_to_px(definition)
 
     payload = json.dumps(definition, ensure_ascii=False)
     with _connect_db(db_path) as conn:
@@ -3096,3 +3150,4 @@ def validate_oa_object(
         "errors": errors,
         "warnings": warnings
     }
+
