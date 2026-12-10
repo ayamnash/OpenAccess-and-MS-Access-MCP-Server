@@ -2149,30 +2149,78 @@ def create_form_from_spec(
         if k in spec:
             form_def[k] = spec[k]
 
+    collected_raw_controls: List[Dict[str, Any]] = []
+    _sec_alias_map = {
+        "formheader": "header", "header": "header",
+        "pageheader": "pageHeader",
+        "detail": "detail", "body": "detail",
+        "pagefooter": "pageFooter",
+        "formfooter": "footer", "footer": "footer",
+    }
     if isinstance(spec.get("sections"), dict):
         for sec_k, sec_v in spec["sections"].items():
-            if sec_k in form_def["sections"] and isinstance(sec_v, dict):
-                form_def["sections"][sec_k].update(sec_v)
+            norm_sec = _sec_alias_map.get(str(sec_k).lower(), sec_k)
+            if norm_sec in form_def["sections"] and isinstance(sec_v, dict):
+                sec_clean = {k: v for k, v in sec_v.items() if k != "controls"}
+                form_def["sections"][norm_sec].update(sec_clean)
+                if isinstance(sec_v.get("controls"), list):
+                    for nc in sec_v["controls"]:
+                        if isinstance(nc, dict):
+                            nc_copy = dict(nc)
+                            nc_copy.setdefault("section", norm_sec)
+                            collected_raw_controls.append(nc_copy)
+
+    # Also collect controls nested directly under top-level section keys (e.g. spec["formHeader"]["controls"])
+    for top_k, norm_sec in _sec_alias_map.items():
+        for raw_key in (top_k, norm_sec):
+            sec_obj = spec.get(raw_key)
+            if isinstance(sec_obj, dict):
+                sec_clean = {k: v for k, v in sec_obj.items() if k != "controls"}
+                if sec_clean and norm_sec in form_def["sections"]:
+                    form_def["sections"][norm_sec].update(sec_clean)
+                if isinstance(sec_obj.get("controls"), list):
+                    for nc in sec_obj["controls"]:
+                        if isinstance(nc, dict):
+                            nc_copy = dict(nc)
+                            nc_copy.setdefault("section", norm_sec)
+                            collected_raw_controls.append(nc_copy)
+
+    if isinstance(spec.get("controls"), list):
+        collected_raw_controls.extend([c for c in spec["controls"] if isinstance(c, dict)])
 
     controls = list(form_def.get("controls", []))
     next_seq = len(controls) + 1
     auto_y = max([c.get("top", 0) + c.get("height", 24) + 12 for c in controls if c.get("section") == "detail"] + [12])
 
-    for raw_c in spec.get("controls", []):
+    _type_alias_map = {
+        "commandbutton": "button", "command": "button", "cmd": "button", "btn": "button",
+        "text": "textbox", "input": "textbox", "txt": "textbox",
+        "lbl": "label", "combo": "combobox", "cbo": "combobox",
+        "check": "checkbox", "chk": "checkbox", "list": "listbox", "lst": "listbox",
+        "tree": "treeview", "rect": "rectangle", "box": "rectangle",
+    }
+
+    for raw_c in collected_raw_controls:
         if not isinstance(raw_c, dict):
             continue
-        c_type = str(raw_c.get("type", "textbox")).lower()
-        c_sec = str(raw_c.get("section", "detail"))
+        raw_t = str(raw_c.get("type", "textbox")).lower().strip()
+        c_type = _type_alias_map.get(raw_t, raw_t)
+        raw_sec = str(raw_c.get("section", "detail"))
+        c_sec = _sec_alias_map.get(raw_sec.lower(), raw_sec)
         c_name = str(raw_c.get("name") or f"ctl_{next_seq}")
         default_w = 144 if c_type == "qrcode" else (240 if c_type == "treeview" else (480 if c_type == "subform" else 180))
         default_h = 144 if c_type == "qrcode" else (260 if c_type == "treeview" else (180 if c_type == "subform" else 24))
 
-        c_left = int(raw_c["left"]) if "left" in raw_c else 12
-        c_top = int(raw_c["top"]) if "top" in raw_c else (auto_y if c_sec == "detail" else 12)
-        c_w = int(raw_c.get("width", default_w))
-        c_h = int(raw_c.get("height", default_h))
+        c_left = int(raw_c["left"]) if "left" in raw_c else (int(raw_c["x"]) if "x" in raw_c else 12)
+        c_top = int(raw_c["top"]) if "top" in raw_c else (int(raw_c["y"]) if "y" in raw_c else (auto_y if c_sec == "detail" else 12))
+        c_w = int(raw_c.get("width", raw_c.get("w", default_w)))
+        c_h = int(raw_c.get("height", raw_c.get("h", default_h)))
 
-        extra = {k: v for k, v in raw_c.items() if k not in ("type", "id", "name", "section", "left", "top", "width", "height")}
+        extra = {k: v for k, v in raw_c.items() if k not in ("type", "id", "name", "section", "left", "top", "width", "height", "x", "y", "w", "h")}
+        if "text" in extra and "caption" not in extra and c_type in ("label", "button"):
+            extra["caption"] = extra.pop("text")
+        if "control_source" in extra and "controlSource" not in extra:
+            extra["controlSource"] = extra.pop("control_source")
         ctrl = make_form_control(
             ctrl_type=c_type, ctrl_id=str(raw_c.get("id") or f"c_{next_seq}"), name=c_name,
             section=c_sec, left=c_left, top=c_top, width=c_w, height=c_h, extra=extra
@@ -2204,7 +2252,7 @@ def create_form_from_spec(
     save_res = save_oa_form(db_path, clean_name, form_def)
     if not save_res.get("success"):
         return save_res
-    return {
+    res_out = {
         "success": True,
         "form_name": clean_name,
         "record_source": record_source,
@@ -2213,6 +2261,13 @@ def create_form_from_spec(
         "storage": save_res.get("storage"),
         "message": f"OpenAccess form '{clean_name}' created in {EMBEDDED_APP_TABLE}."
     }
+    if len(controls) == 0:
+        res_out["warning"] = (
+            "Form was saved with 0 controls (empty). Pass controls in spec['controls'] as a list of dicts "
+            "(e.g. {'type': 'button', 'name': 'btnCustomers', 'section': 'detail', 'caption': 'Customers', "
+            "'left': 24, 'top': 120, 'width': 180, 'height': 36})."
+        )
+    return res_out
 
 
 def create_master_detail_form(
@@ -3065,7 +3120,27 @@ def validate_oa_object(
         else:
             rec_cols = sources_lower[rec_src.lower()]
 
-    ctrl_names_low = {str(c.get("name", "")).lower() for c in d.get("controls", [])}
+    ctrls_list = d.get("controls", []) if isinstance(d.get("controls"), list) else []
+    ctrl_names_low = {str(c.get("name", "")).lower() for c in ctrls_list}
+
+    if len(ctrls_list) == 0:
+        errors.append(
+            f"{'Report' if is_report else 'Form'} '{d.get('name', object_name)}' has 0 controls (completely empty). "
+            "Provide controls in spec['controls'] or regenerate from a valid recordSource."
+        )
+
+    if is_report:
+        detail_ctrls = [c for c in ctrls_list if str(c.get("section", "detail")).lower() == "detail"]
+        if len(detail_ctrls) == 0:
+            errors.append(
+                f"Report '{d.get('name', object_name)}' has 0 controls in the 'detail' section (rows will render blank). "
+                "Verify recordSource columns are readable and regenerate the report."
+            )
+        for grp in (d.get("groups") or []):
+            if isinstance(grp, dict):
+                gf = str(grp.get("field", "") or "").strip()
+                if gf and rec_cols and gf.lower() not in rec_cols:
+                    errors.append(f"Report group field '{gf}' was not found in recordSource '{rec_src}'.")
 
     # Check report treeMode fields if enabled
     if is_report and isinstance(d.get("treeMode"), dict) and d["treeMode"].get("enabled"):
@@ -3127,7 +3202,7 @@ def validate_oa_object(
 
         pr = str(c.get("printReportName", "") or "").strip()
         if pr and pr.lower() not in report_names_low:
-            warnings.append(f"TreeView '{cname}' printReportName '{pr}' was not found in OA_SysAppStore reports.")
+            warnings.append(f"TreeView '{cname}' printReportName '{pr}' was not found in {EMBEDDED_APP_TABLE} reports.")
 
         checked_props = set()
         for _, (ev_prop, ev_suf) in _EVENT_NAME_MAP.items():
