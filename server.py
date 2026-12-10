@@ -903,6 +903,49 @@ def _oa_inspect_source_schema(db_path: str, source_name: str) -> Tuple[List[Dict
                 })
         except Exception:
             pass
+    if not cols:
+        # Headless DAO fallback for Saved Queries / Views that pyodbc cannot introspect
+        _dao_type_names = {
+            1: "YESNO", 2: "BYTE", 3: "INTEGER", 4: "LONG", 5: "CURRENCY",
+            6: "SINGLE", 7: "DOUBLE", 8: "DATETIME", 9: "BINARY", 10: "TEXT",
+            11: "LONGBINARY", 12: "MEMO", 16: "BIGINT", 20: "DECIMAL",
+        }
+        try:
+            with _com_apartment():
+                for progid in ("DAO.DBEngine.120", "DAO.DBEngine.36", "DAO.DBEngine"):
+                    try:
+                        dbe = win32com.client.Dispatch(progid)
+                        db = dbe.OpenDatabase(db_path, False, True)
+                        try:
+                            target_def = None
+                            for qd in db.QueryDefs:
+                                if str(qd.Name).lower() == source_name.lower():
+                                    target_def = qd
+                                    break
+                            if target_def is None:
+                                for td in db.TableDefs:
+                                    if str(td.Name).lower() == source_name.lower():
+                                        target_def = td
+                                        break
+                            if target_def is not None:
+                                for fld in target_def.Fields:
+                                    ft = int(getattr(fld, "Type", 10))
+                                    attrs = int(getattr(fld, "Attributes", 0))
+                                    cols.append({
+                                        "name": str(fld.Name),
+                                        "type": _dao_type_names.get(ft, "TEXT"),
+                                        "is_autonumber": bool(attrs & 16),
+                                    })
+                        finally:
+                            db.Close()
+                            del db
+                            del dbe
+                        if cols:
+                            break
+                    except Exception:
+                        continue
+        except Exception:
+            pass
     return cols, fks
 
 
@@ -1200,7 +1243,16 @@ def oa_clone_access_report(
 @mcp.tool()
 def oa_create_form_from_spec(db_name: str, form_name: str, spec: Any) -> dict:
     """Create a complete OpenAccess Form (schema v3, supports bgEffect & TreeView Print) directly in USysOA_AppStore.
-    IMPORTANT: All dimensions in spec (width, sections.*.height, controls[*].left/top/width/height) MUST be in CSS Pixels (NOT MS Access Twips; 1 px = 15 twips). Typical form width is 756-1100 px and control height is 24-36 px."""
+    IMPORTANT:
+    1) All dimensions (width, sections.*.height, controls[*].left/top/width/height) MUST be in CSS Pixels (NOT Twips). Typical form width is 860-1100 px and control height is 28-36 px.
+    2) Pass controls in top-level spec['controls'] as a list of dicts, e.g.:
+       {"caption": "Main Menu", "width": 960, "bgEffect": "Aurora", "bgOpacity": 85,
+        "sections": {"header": {"height": 56, "visible": True}, "detail": {"height": 540, "visible": True}},
+        "controls": [
+          {"type": "label", "name": "lblTitle", "section": "header", "caption": "ERP Main Menu", "left": 24, "top": 12, "width": 400, "height": 32, "fontSize": 18, "fontWeight": "bold"},
+          {"type": "textbox", "name": "txtKpi", "section": "detail", "controlSource": "=DCount('*','Customers')", "left": 24, "top": 24, "width": 180, "height": 32},
+          {"type": "button", "name": "btnCustomers", "section": "detail", "caption": "Customers", "left": 24, "top": 96, "width": 180, "height": 36}
+        ]}"""
     path = get_db_path(db_name)
     if isinstance(spec, str):
         spec = json.loads(spec)
@@ -1329,7 +1381,7 @@ def oa_validate_app_object(db_name: str, object_name: str, object_type: str = "F
                 cursor = conn.cursor()
                 tbls = [
                     r.table_name for r in cursor.tables()
-                    if not str(r.table_name or "").lower().startswith(("msys", "~", "oa_sys"))
+                    if not str(r.table_name or "").lower().startswith(("msys", "usys", "~", "oa_sys"))
                 ]
                 for t in tbls:
                     t_cols = [c.column_name for c in cursor.columns(table=t)]
@@ -1341,6 +1393,29 @@ def oa_validate_app_object(db_name: str, object_name: str, object_type: str = "F
                         except Exception:
                             pass
                     available_sources[t] = t_cols
+            # DAO fallback for saved queries whose columns pyodbc missed or returned empty
+            try:
+                with _com_apartment():
+                    for progid in ("DAO.DBEngine.120", "DAO.DBEngine.36", "DAO.DBEngine"):
+                        try:
+                            dbe = win32com.client.Dispatch(progid)
+                            db = dbe.OpenDatabase(path, False, True)
+                            try:
+                                for qd in db.QueryDefs:
+                                    qname = str(qd.Name)
+                                    if qname.startswith("~"):
+                                        continue
+                                    if not available_sources.get(qname):
+                                        available_sources[qname] = [str(f.Name) for f in qd.Fields]
+                            finally:
+                                db.Close()
+                                del db
+                                del dbe
+                            break
+                        except Exception:
+                            continue
+            except Exception:
+                pass
         except Exception as e:
             logger.warning(f"Schema scan warning during validation: {e}")
     return oa_tools.validate_oa_object(path, object_name, object_type, available_sources)
