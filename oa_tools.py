@@ -24,9 +24,9 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 # Exact table & sentinel constants matching OpenAccessCore_v1.twin (slice-9.0)
-EMBEDDED_APP_TABLE = "OA_SysAppStore"
+EMBEDDED_APP_TABLE = "USysOA_AppStore"
 LEGACY_APP_TABLE = "~OAApplicationStore"
-SNAPSHOTS_TABLE = "OA_SysSnapshots"
+SNAPSHOTS_TABLE = "USysOA_Snapshots"
 PROTECTED_ENC_PREFIX = "OAENC1:"
 PROTECTED_META_KEY = "Meta:Protected"
 
@@ -539,7 +539,7 @@ def list_oa_objects(db_path: str, object_type: str = "all") -> Dict[str, Any]:
     forms_map: Dict[str, Dict[str, Any]] = {}
     reports_map: Dict[str, Dict[str, Any]] = {}
     modules_map: Dict[str, Dict[str, Any]] = {}
-    storage_mode = "OA_SysAppStore"
+    storage_mode = "USysOA_AppStore"
     protected_runtime = False
 
     # 1. Primary: Read from OA_SysAppStore (or ~OAApplicationStore) inside .accdb
@@ -1001,7 +1001,7 @@ def save_oa_config(db_path: str, config_updates: Any, merge: bool = True) -> Dic
         "storage": wres["table"],
         "updated_utc": wres["updated_utc"],
         "config": final_cfg,
-        "message": "Saved OpenAccess Studio app_config in OA_SysAppStore."
+        "message": "Saved OpenAccess Studio app_config in USysOA_AppStore."
     }
 
 

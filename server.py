@@ -469,7 +469,7 @@ def find_database(db_name: str) -> str:
 
 @mcp.tool()
 def list_tables(db_name: str, include_system: bool = False) -> str:
-    """List user tables in the database (hides MSys*, ~*, and OA_Sys* internal tables by default)."""
+    """List user tables in the database (hides MSys*, USys*, ~*, and OA_Sys* internal tables by default)."""
     path = get_db_path(db_name)
     driver = get_driver()
     conn_str = f"DRIVER={{{driver}}};DBQ={path};"
@@ -481,7 +481,7 @@ def list_tables(db_name: str, include_system: bool = False) -> str:
             for row in tables:
                 tname = str(row.table_name or "")
                 low = tname.lower()
-                if not include_system and (low.startswith("msys") or low.startswith("~") or low.startswith("oa_sys")):
+                if not include_system and (low.startswith("msys") or low.startswith("usys") or low.startswith("~") or low.startswith("oa_sys")):
                     continue
                 table_names.append(tname)
             if table_names:
@@ -718,7 +718,7 @@ def _get_or_build_graph(db_name: str, force_refresh: bool = False) -> AccessGrap
             except Exception as e:
                 logger.debug(f"{engine_progid} extraction failed: {e}")
 
-    # 2. Secondary: pyodbc (headless, also extracts OA_SysAppStore)
+    # 2. Secondary: pyodbc (headless, also extracts USysOA_AppStore)
     if not extracted:
         try:
             driver = get_driver()
@@ -849,7 +849,7 @@ def generate_interactive_graph_html(db_name: str, output_file: str = "database_g
         return f"Error generating interactive HTML graph: {str(e)}"
 
 
-# --- OpenAccess Studio Native Object Management (Single-File OA_SysAppStore — slice-9.0) ---
+# --- OpenAccess Studio Native Object Management (Single-File USysOA_AppStore — slice-9.0) ---
 
 def _oa_inspect_source_schema(db_path: str, source_name: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Read columns and enriched foreign keys (including smart display_column from parent table) via pyodbc."""
@@ -908,80 +908,80 @@ def _oa_inspect_source_schema(db_path: str, source_name: str) -> Tuple[List[Dict
 
 @mcp.tool()
 def oa_list_objects(db_name: str, object_type: str = "all") -> dict:
-    """List all OpenAccess Studio forms, reports, and modules stored in OA_SysAppStore inside the .accdb."""
+    """List all OpenAccess Studio forms, reports, and modules stored in USysOA_AppStore inside the .accdb."""
     return oa_tools.list_oa_objects(get_db_path(db_name), object_type)
 
 
 @mcp.tool()
 def oa_get_form(db_name: str, form_name: str) -> dict:
-    """Read an OpenAccess form definition (JSON schema v3) from OA_SysAppStore."""
+    """Read an OpenAccess form definition (JSON schema v3) from USysOA_AppStore."""
     return oa_tools.get_oa_form(get_db_path(db_name), form_name)
 
 
 @mcp.tool()
 def oa_save_form(db_name: str, form_name: str, definition: Any) -> dict:
-    """Save an OpenAccess form definition (JSON schema v3) directly into OA_SysAppStore (with auto-snapshot).
+    """Save an OpenAccess form definition (JSON schema v3) directly into USysOA_AppStore (with auto-snapshot).
     IMPORTANT: All dimensions (width, section height, control left/top/width/height) MUST be in CSS Pixels (NOT MS Access Twips; 1 px = 15 twips). Typical form width is 756-1100 px and control height is 24-36 px."""
     return oa_tools.save_oa_form(get_db_path(db_name), form_name, definition)
 
 
 @mcp.tool()
 def oa_get_report(db_name: str, report_name: str) -> dict:
-    """Read an OpenAccess report definition (JSON schema v2 + treeMode) from OA_SysAppStore."""
+    """Read an OpenAccess report definition (JSON schema v2 + treeMode) from USysOA_AppStore."""
     return oa_tools.get_oa_report(get_db_path(db_name), report_name)
 
 
 @mcp.tool()
 def oa_save_report(db_name: str, report_name: str, definition: Any) -> dict:
-    """Save an OpenAccess report definition (JSON schema v2 + treeMode) directly into OA_SysAppStore (with auto-snapshot)."""
+    """Save an OpenAccess report definition (JSON schema v2 + treeMode) directly into USysOA_AppStore (with auto-snapshot)."""
     return oa_tools.save_oa_report(get_db_path(db_name), report_name, definition)
 
 
 @mcp.tool()
 def oa_get_module(db_name: str, module_name: str) -> dict:
-    """Read an OpenAccess VBA module from OA_SysAppStore."""
+    """Read an OpenAccess VBA module from USysOA_AppStore."""
     return oa_tools.get_oa_module(get_db_path(db_name), module_name)
 
 
 @mcp.tool()
 def oa_save_module(db_name: str, module_name: str, code: str) -> dict:
-    """Save an OpenAccess VBA module directly into OA_SysAppStore (with auto-snapshot)."""
+    """Save an OpenAccess VBA module directly into USysOA_AppStore (with auto-snapshot)."""
     return oa_tools.save_oa_module(get_db_path(db_name), module_name, code)
 
 
 @mcp.tool()
 def oa_delete_object(db_name: str, object_name: str, object_type: str) -> dict:
-    """Delete an OpenAccess Form, Report, or Module from OA_SysAppStore (records pre_delete snapshot first)."""
+    """Delete an OpenAccess Form, Report, or Module from USysOA_AppStore (records pre_delete snapshot first)."""
     return oa_tools.delete_oa_object(get_db_path(db_name), object_name, object_type)
 
 
 @mcp.tool()
 def oa_get_config(db_name: str) -> dict:
-    """Read OpenAccess Studio app_config (startupForm, appTitle, runtimeMode, theme, tableLookups) from OA_SysAppStore."""
+    """Read OpenAccess Studio app_config (startupForm, appTitle, runtimeMode, theme, tableLookups) from USysOA_AppStore."""
     return oa_tools.get_oa_config(get_db_path(db_name))
 
 
 @mcp.tool()
 def oa_save_config(db_name: str, config: Any, merge: bool = True) -> dict:
-    """Save or merge OpenAccess Studio app_config (startupForm, appTitle, runtimeMode, theme, tableLookups) into OA_SysAppStore."""
+    """Save or merge OpenAccess Studio app_config (startupForm, appTitle, runtimeMode, theme, tableLookups) into USysOA_AppStore."""
     return oa_tools.save_oa_config(get_db_path(db_name), config, merge=merge)
 
 
 @mcp.tool()
 def oa_list_snapshots(db_name: str, object_name: str = "", object_type: str = "") -> dict:
-    """List version snapshots stored inside OA_SysSnapshots for Forms, Reports, and Modules."""
+    """List version snapshots stored inside USysOA_Snapshots for Forms, Reports, and Modules."""
     return oa_tools.list_oa_snapshots(get_db_path(db_name), object_name=object_name, object_type=object_type)
 
 
 @mcp.tool()
 def oa_restore_snapshot(db_name: str, snap_id: int) -> dict:
-    """Restore a Form, Report, or Module version from OA_SysSnapshots back into OA_SysAppStore."""
+    """Restore a Form, Report, or Module version from USysOA_Snapshots back into USysOA_AppStore."""
     return oa_tools.restore_oa_snapshot(get_db_path(db_name), snap_id=snap_id)
 
 
 @mcp.tool()
 def oa_migrate_sidecar_to_db(db_name: str) -> dict:
-    """Import legacy <db>.oa_app/ forms, reports, modules, and app_config into the embedded OA_SysAppStore table."""
+    """Import legacy <db>.oa_app/ forms, reports, modules, and app_config into the embedded USysOA_AppStore table."""
     return oa_tools.migrate_sidecar_to_db(get_db_path(db_name))
 
 
@@ -998,7 +998,7 @@ def oa_generate_form(
     bg_effect: str = "None",
     custom_instructions: str = ""
 ) -> dict:
-    """Generate and save a complete OpenAccess Form (schema v3) directly in OA_SysAppStore.
+    """Generate and save a complete OpenAccess Form (schema v3) directly in USysOA_AppStore.
     Auto-configures smart FK ComboBoxes (displaying name columns with 0";2" widths), optional TreeView with
     built-in Print Tree bar, optional animated background (Rain/SunClouds/Aurora/NightStars/Particles), and CRUD buttons.
     """
@@ -1032,7 +1032,7 @@ def oa_generate_form(
         "controls_count": len(form_def.get("controls", [])),
         "storage": save_res.get("storage"),
         "definition": form_def,
-        "message": f"Form '{form_name}' generated and saved in OA_SysAppStore."
+        "message": f"Form '{form_name}' generated and saved in USysOA_AppStore."
     }
 
 
@@ -1049,7 +1049,7 @@ def oa_generate_report(
     right_to_left: bool = False,
     tree_mode: Optional[dict] = None
 ) -> dict:
-    """Generate and save a 7-band OpenAccess Report (schema v2) in OA_SysAppStore.
+    """Generate and save a 7-band OpenAccess Report (schema v2) in USysOA_AppStore.
     Pass tree_mode={'enabled': True, 'keyField': 'Ref_ID', 'parentField': 'AccParent', 'displayField': 'AccName', 'maxLevel': 2}
     to generate an in-memory Hierarchical Tree Report (zero temp tables).
     """
@@ -1073,7 +1073,7 @@ def oa_generate_report(
         "controls_count": len(report_def.get("controls", [])),
         "storage": save_res.get("storage"),
         "definition": report_def,
-        "message": f"Report '{report_name}' generated and saved in OA_SysAppStore."
+        "message": f"Report '{report_name}' generated and saved in USysOA_AppStore."
     }
 
 
@@ -1084,7 +1084,7 @@ def oa_clone_access_form(
     oa_form_name: Optional[str] = None,
     target_db: Optional[str] = None
 ) -> dict:
-    """Clone an existing MS Access form into OpenAccess Studio's OA_SysAppStore."""
+    """Clone an existing MS Access form into OpenAccess Studio's USysOA_AppStore."""
     path = get_db_path(db_name)
     save_path = get_db_path(target_db) if target_db else path
     target_name = oa_tools.sanitize_oa_name(oa_form_name or access_form_name)
@@ -1134,7 +1134,7 @@ def oa_clone_access_form(
         "kept_procedures": parsed.get("kept_procedures", []),
         "removed_tree_procedures": parsed.get("removed_tree_procedures", []),
         "storage": save_res.get("storage"),
-        "message": f"Cloned Access form '{access_form_name}' to OpenAccess form '{target_name}' in OA_SysAppStore."
+        "message": f"Cloned Access form '{access_form_name}' to OpenAccess form '{target_name}' in USysOA_AppStore."
     }
 
 
@@ -1145,7 +1145,7 @@ def oa_clone_access_report(
     oa_report_name: Optional[str] = None,
     target_db: Optional[str] = None
 ) -> dict:
-    """Clone an existing MS Access report (including GroupLevels and CodeBehindReport VBA) into OA_SysAppStore."""
+    """Clone an existing MS Access report (including GroupLevels and CodeBehindReport VBA) into USysOA_AppStore."""
     path = get_db_path(db_name)
     save_path = get_db_path(target_db) if target_db else path
     target_name = oa_tools.sanitize_oa_name(oa_report_name or access_report_name)
@@ -1193,13 +1193,13 @@ def oa_clone_access_report(
         "groups_count": len(report_def.get("groups", [])),
         "has_module": report_def.get("hasModule", False),
         "storage": save_res.get("storage"),
-        "message": f"Cloned Access report '{access_report_name}' to OpenAccess report '{target_name}' in OA_SysAppStore."
+        "message": f"Cloned Access report '{access_report_name}' to OpenAccess report '{target_name}' in USysOA_AppStore."
     }
 
 
 @mcp.tool()
 def oa_create_form_from_spec(db_name: str, form_name: str, spec: Any) -> dict:
-    """Create a complete OpenAccess Form (schema v3, supports bgEffect & TreeView Print) directly in OA_SysAppStore.
+    """Create a complete OpenAccess Form (schema v3, supports bgEffect & TreeView Print) directly in USysOA_AppStore.
     IMPORTANT: All dimensions in spec (width, sections.*.height, controls[*].left/top/width/height) MUST be in CSS Pixels (NOT MS Access Twips; 1 px = 15 twips). Typical form width is 756-1100 px and control height is 24-36 px."""
     path = get_db_path(db_name)
     if isinstance(spec, str):
@@ -1220,7 +1220,7 @@ def oa_create_master_detail_form(
     include_qrcode_field: str = "",
     include_crud_buttons: bool = True
 ) -> dict:
-    """Create a Master-Detail OpenAccess Form with embedded linked Subform directly in OA_SysAppStore (zero COM)."""
+    """Create a Master-Detail OpenAccess Form with embedded linked Subform directly in USysOA_AppStore (zero COM)."""
     path = get_db_path(db_name)
     m_cols, m_fks = _oa_inspect_source_schema(path, master_source)
     d_cols, _ = _oa_inspect_source_schema(path, detail_source)
@@ -1245,7 +1245,7 @@ def oa_create_tree_crud_form(
     include_search: bool = True,
     include_crud_buttons: bool = True
 ) -> dict:
-    """Create a native OpenAccess TreeView CRUD Form (with built-in Print Tree bar, zero TempTreeDisplay) in OA_SysAppStore."""
+    """Create a native OpenAccess TreeView CRUD Form (with built-in Print Tree bar, zero TempTreeDisplay) in USysOA_AppStore."""
     path = get_db_path(db_name)
     cols, fks = _oa_inspect_source_schema(path, table_name)
     return oa_tools.create_tree_crud_form(
@@ -1265,7 +1265,7 @@ def oa_patch_form_control(
     control_name: str = "",
     properties: Any = None
 ) -> dict:
-    """Surgically add, update, or delete a control inside an OpenAccess Form in OA_SysAppStore, or update form properties."""
+    """Surgically add, update, or delete a control inside an OpenAccess Form in USysOA_AppStore, or update form properties."""
     return oa_tools.patch_form_control(get_db_path(db_name), form_name, action, control_name, properties)
 
 
@@ -1279,7 +1279,7 @@ def oa_attach_event_vba(
     vba_body: str,
     replace_existing: bool = True
 ) -> dict:
-    """Bind an event to '[Event Procedure]' and inject/update the VBA procedure inside OA_SysAppStore."""
+    """Bind an event to '[Event Procedure]' and inject/update the VBA procedure inside USysOA_AppStore."""
     return oa_tools.attach_event_vba(
         get_db_path(db_name), object_name, object_type, control_name, event_name, vba_body, replace_existing
     )
@@ -1287,7 +1287,7 @@ def oa_attach_event_vba(
 
 @mcp.tool()
 def oa_create_report_from_spec(db_name: str, report_name: str, spec: Any) -> dict:
-    """Create a 7-band OpenAccess Report (schema v2 + optional treeMode) directly in OA_SysAppStore."""
+    """Create a 7-band OpenAccess Report (schema v2 + optional treeMode) directly in USysOA_AppStore."""
     path = get_db_path(db_name)
     if isinstance(spec, str):
         spec = json.loads(spec)
@@ -1306,19 +1306,19 @@ def oa_patch_report_control(
     control_name: str = "",
     properties: Any = None
 ) -> dict:
-    """Surgically add, update, or delete a control inside an OpenAccess Report in OA_SysAppStore, or update report/treeMode properties."""
+    """Surgically add, update, or delete a control inside an OpenAccess Report in USysOA_AppStore, or update report/treeMode properties."""
     return oa_tools.patch_report_control(get_db_path(db_name), report_name, action, control_name, properties)
 
 
 @mcp.tool()
 def oa_inspect_object(db_name: str, object_name: str, object_type: str = "Form") -> dict:
-    """Return a compact, token-efficient summary of an OpenAccess Form or Report from OA_SysAppStore."""
+    """Return a compact, token-efficient summary of an OpenAccess Form or Report from USysOA_AppStore."""
     return oa_tools.inspect_oa_object(get_db_path(db_name), object_name, object_type)
 
 
 @mcp.tool()
 def oa_validate_app_object(db_name: str, object_name: str, object_type: str = "Form") -> dict:
-    """Validate an OpenAccess Form or Report in OA_SysAppStore against live DB tables/queries and attached VBA modules."""
+    """Validate an OpenAccess Form or Report in USysOA_AppStore against live DB tables/queries and attached VBA modules."""
     path = get_db_path(db_name)
     available_sources: Dict[str, List[str]] = {}
     if os.path.exists(path):
