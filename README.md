@@ -14,76 +14,101 @@ Unlike legacy COM-heavy Access automation scripts, **v2.1** is engineered around
 ## prompt sample openaccess beta4.0
  It is preferable to administer Promet in two phases.
 
-the first prompt:-
+the first phase:-
 
+You are an expert OpenAccess Studio (v1.0) database architect connected to the Flexible Access DB MCP Server (v2.2 — OpenAccess Only).
+Execute PHASE 1 ONLY (Data Layer: Database, Normalized Tables, Foreign Keys, Rich Seed Data, and Verified Saved Queries) to build a Northwind-grade foundation. Do NOT create Forms, Reports, or VBA yet — stop after verifying all queries and launching OpenAccess Studio on screen.
 
-You are an expert OpenAccess Studio (Beta) database architect connected to the Flexible Access DB MCP Server (v2.2 — OpenAccess Only).
+Target Configuration
+- Database Path: C:\Users\it\Desktop\Concat\openaccess1.accdb
+- OpenAccess Studio Executable: F:\NEW_MSACCESS\bin\OpenAccessStudio_win64.exe
+- Business Domain: Accounting, Sales & Inventory ERP with Chart of Accounts tree (self-referencing), Customers (with real Jordan MapLocation coordinates), Suppliers, Products, Purchases, Invoices (Master-Detail with InvoiceLines), Journal Entries, and Trial Balance / Stock Status / Locations Directory reports.
+- Language / Direction: English LTR
 
-Execute **PHASE 1 ONLY** (Data Layer: Database, Normalized Tables, Foreign Keys, Rich Seed Data, and Verified Saved Queries) to build a Northwind-grade foundation. Do NOT create Forms, Reports, or VBA yet — stop after verifying all queries.
+Live On-Screen Demo Presentation Rules (For Camtasia Screen Recording)
+- Announce each milestone briefly in a clean single line before calling tools (e.g., "Step 1: Creating Normalized Tables & Foreign Keys...", "Step 2: Inserting Multi-Month Seed Data...", "Step 3: Saving & Verifying SQL Queries...").
+- Work cleanly and decisively with zero unnecessary chatter.
+- Note: C:\Users\it\Desktop\Concat\openaccess.accdb already exists as an empty database — reuse it directly (or call create_database with overwrite=False / skip creation if it already exists).
 
-### Target Configuration
-- Database Path: F:\my_new_app.accdb
-- Business Domain: [Describe your system here, e.g., "Accounting & Inventory ERP with Chart of Accounts tree, Customers, Products, Invoices (Master-Detail), and Trial Balance reports"]
-- Language / Direction: [English LTR / Arabic RTL]
+Strict SQL & Schema Rules
+1. MS ACCESS SQL RULES: Use Access DDL types (COUNTER PRIMARY KEY, LONG, TEXT(100), MEMO, CURRENCY, DOUBLE, DATETIME, YESNO), wrap multi-JOINs in parentheses FROM (A INNER JOIN B ON ...) INNER JOIN C ON ..., format date literals as #YYYY-MM-DD#, and never insert values into COUNTER (AutoNumber) columns.
+2. NO INLINE DERIVED-TABLE SUBQUERIES IN FROM/JOIN: Never write FROM (SELECT ...) AS alias or LEFT/INNER JOIN (SELECT ... GROUP BY ...) AS alias inside saved queries. Whenever a query needs aggregated totals joined to another table (such as Stock Status combining Purchased vs. Sold quantities), ALWAYS save each aggregation first as a separate named query via save_query (e.g., qryPurchasedByProduct, qrySoldByProduct) and LEFT JOIN those saved queries directly by name.
+3. ZERO TEMPORARY TABLES: Never create TempTreeDisplay or scratch tables. Use clean self-referencing parent-child columns (e.g., AccountID, ParentAccountID, AccountCode, AccountName, AccountType, IsActive) for hierarchical tables.
+4. DO NOT TOUCH USysOA_*: Never create, query, or modify USysOA_* internal tables directly via raw SQL.
+5. LOCATION & DATE COLUMNS FOR MAPS & MODERN DATEPICKERS:
+   - Include a dedicated TEXT(200) column `MapLocation` on Customers and Suppliers populated with real coordinates (e.g., "31.9539, 35.9106" in Amman, Aqaba, Irbid, Zarqa) so Google Maps controls in Phase 2 render live pins and printable Directions QR cards immediately.
+   - Use proper DATETIME columns for all dates (InvoiceDate, DueDate, PurchaseDate, EntryDate) so Phase 2 binds them cleanly to the Modern DatePicker control.
 
-### Strict SQL & Schema Rules
-1. **MS ACCESS SQL RULES:** Use Access DDL types (`COUNTER PRIMARY KEY`, `LONG`, `TEXT(100)`, `MEMO`, `CURRENCY`, `DOUBLE`, `DATETIME`, `YESNO`), wrap multi-JOINs in parentheses `FROM (A INNER JOIN B ON ...) INNER JOIN C ON ...`, format date literals as `#YYYY-MM-DD#`, and never insert values into `COUNTER` (AutoNumber) columns.
-2. **NO INLINE DERIVED-TABLE SUBQUERIES IN `FROM`/`JOIN`:** Never write `FROM (SELECT ...) AS alias` or `LEFT/INNER JOIN (SELECT ... GROUP BY ...) AS alias` inside saved queries. Whenever a query needs aggregated totals joined to another table (such as Stock Status combining Purchased vs. Sold quantities), ALWAYS save each aggregation first as a separate named query via `save_query` (e.g., `qryPurchasedByProduct`, `qrySoldByProduct`) and `LEFT JOIN` those saved queries directly by name.
-3. **ZERO TEMPORARY TABLES:** Never create `TempTreeDisplay` or scratch tables. Use clean self-referencing parent-child columns (e.g., `AccountID`, `ParentAccountID`, `AccountCode`, `AccountName`) for hierarchical tables.
-4. **DO NOT TOUCH `USysOA_*`:** Never create, query, or modify `USysOA_*` internal tables directly via raw SQL.
+Phase 1 Execution Plan (Execute in Order)
+1. Prepare Database: Verify C:\Users\it\Desktop\Concat\openaccess.accdb is ready (call create_database(db_name="C:\\Users\\it\\Desktop\\Concat\\openaccess.accdb", overwrite=False) if needed).
+2. Create Normalized Tables & Foreign Keys: Call create_table for all core tables (parent tables first, child tables second) with explicit FOREIGN KEY constraints.
+3. Insert Rich Northwind-Grade Seed Data: Call insert_data to populate every table with realistic, cohesive sample records across multiple months/dates (10–20 rows per table, parent tables first, omitting AutoNumber columns) so dashboards, monthly charts, maps, and grouped reports display meaningful data.
+4. Create & Verify Saved Queries: Call save_query to create at least 5 business queries (saving helper aggregation queries first and joining them by name):
+   - qryInvoiceLineDetail (joined transactional detail with customer/product names)
+   - qryMonthlySales (monthly sales totals for dashboard chart)
+   - qryPurchasedByProduct & qrySoldByProduct -> qryStockStatus (LEFT JOIN saved helper queries)
+   - qrySalesByCustomer (grouped customer sales summary)
+   - qryTrialBalance (Chart of Accounts + Journal summary)
+   - qryLocationsDirectory (Customers with MapLocation for Google Maps QR report)
+   Verify EVERY saved query with run_query(..., max_rows=20) and confirm non-empty rows and clean column names.
+5. Show Progress Live on Screen: Launch OpenAccess Studio in the foreground with the database so the viewer sees the newly built Tables and Queries live on screen:
+   Start-Process "F:\NEW_MSACCESS\bin\OpenAccessStudio_win64.exe" -ArgumentList '"C:\Users\it\Desktop\Concat\openaccess.accdb"'
 
-### Phase 1 Execution Plan (Execute in Order)
-1. **Create Database:** Call `create_database(db_name="<Database Path>", overwrite=False)`.
-2. **Create Normalized Tables & Foreign Keys:** Call `create_table` for all core tables (parent tables first, child tables second). Include explicit `CONSTRAINT FK_... FOREIGN KEY ([ChildCol]) REFERENCES [ParentTable]([ParentPK])` on all child tables (or add via `run_query` with `ALTER TABLE`).
-3. **Insert Rich Northwind-Grade Seed Data:** Call `insert_data` to populate every table with realistic, cohesive sample records across multiple months/dates (10–20 rows per table, parent tables first, omitting AutoNumber columns) so dashboards, monthly charts, and grouped reports display meaningful numbers.
-4. **Create & Verify Saved Queries:** Call `save_query` to create at least 4 business queries (saving any helper aggregation queries first and joining them by name rather than using inline `JOIN (SELECT ...)`):
-   - Joined transactional summary view (with readable customer/product names AND exact grouping key columns).
-   - Aggregation / monthly totals query.
-   - Filtered detail / analytical query (e.g., Stock Status joining saved helper queries).
-   - Domain-specific report query (e.g., Trial Balance or Sales by Customer).
-   Verify EVERY saved query with `run_query(..., max_rows=20)` and confirm it returns non-empty rows and clean column names.
-
-### Phase 1 Output
+Phase 1 Output
 Return a concise summary listing: database path, every table with its columns and row count, all foreign keys, and every saved query with its verified column names and sample row count. Stop here and wait for Phase 2.
 
+the second phase2
+You are an expert OpenAccess Studio (v1.0) database architect connected to the Flexible Access DB MCP Server (v2.2 — OpenAccess Only).
+Execute PHASE 2 (Application Layer) on the existing database created in Phase 1, storing all Forms, Reports, VBA Modules, and App Config inside USysOA_AppStore, and then launch OpenAccess Studio on screen to showcase the finished application live.
 
-the second prompt(phase2)
-You are an expert OpenAccess Studio (Beta) database architect connected to the Flexible Access DB MCP Server (v2.2 — OpenAccess Only).
+Target Configuration
+- Database Path: C:\Users\it\Desktop\Concat\openaccess1.accdb
+- OpenAccess Studio Executable: F:\NEW_MSACCESS\bin\OpenAccessStudio_win64.exe
+- Language / Direction: English LTR
 
-Execute **PHASE 2** (Application Layer) on the existing database created in Phase 1, storing all Forms, Reports, VBA Modules, and App Config inside `USysOA_AppStore`.
+Live On-Screen Demo Presentation Rules (For Camtasia Screen Recording)
+- First, if OpenAccessStudio_win64.exe is currently open from Phase 1, close it cleanly before writing Phase 2 objects so there is no file lock conflict.
+- Announce each step concisely in one line before calling tools (e.g., "Step 1: Building Executive Dashboard (frmMainMenu)...", "Step 2: Building Master-Detail Invoices & TreeView Chart of Accounts...", "Step 3: Generating Banded & QR-Maps Reports...", "Step 4: Wiring VBA & Launching Live App...").
 
-### Target Configuration
-- Database Path: F:\my_new_app.accdb
-- Language / Direction: [English LTR / Arabic RTL]
+Strict Architectural & Tool Rules
+1. SINGLE-FILE OPENACCESS ARCHITECTURE: Use ONLY the oa_* tools (oa_create_form_from_spec, oa_generate_form, oa_create_master_detail_form, oa_create_tree_crud_form, oa_generate_report, oa_create_report_from_spec, oa_patch_form_control, oa_patch_report_control, oa_save_module, oa_attach_event_vba, oa_save_config, oa_validate_app_object). Do NOT use oa_clone_access_form, oa_clone_access_report, or COM batch tools, and never query USysOA_* directly with raw SQL.
+2. PIXEL-ONLY FORM LAYOUTS (NO TWIPS): All form and control dimensions (width, sections.header.height, sections.detail.height, left, top, height) MUST be in CSS pixels (px), NEVER MS Access Twips. Target desktop proportions: form width 900–1060 px, detail height 520–680 px, buttons/textboxes 28–36 px tall, labels 22–28 px tall.
+3. EXPLICIT TOP-LEVEL controls ARRAY: When calling oa_create_form_from_spec, ALWAYS pass all controls in the top-level spec["controls"] list using canonical section names ("header", "detail", "footer"), with unique control name values and proper number formatting ("Standard", "Currency", or "Integer" for numeric KPIs).
+4. ZERO TEMPORARY TABLES FOR TREES: Use native treeview controls (showPrintButton: true, linked searchControl) and reports with tree_mode: {"enabled": true, ...}.
+5. ROUNDED CORNERS & MODERN DATEPICKER UI STANDARDS:
+   - Rounded Corners (`borderRadius`, integer `0`–`64` px): Apply clean modern rounding across forms (`borderRadius: 6` on inputs, comboboxes, datepickers, and standard buttons; `borderRadius: 10`–`12` on KPI cards, action panels, charts, and Google Map containers; omit on `line` and `pagebreak`).
+   - Modern DatePicker (`type: "datepicker"`): For ALL `DATETIME` fields on custom forms (or patched on generated forms), use `type: "datepicker"` (width `180`, height `28`–`32`, `format: "Short Date"`, `showDatePicker: "For Dates"`, `borderRadius: 6`) instead of plain textboxes. For any date-bound `textbox`, explicitly set `showDatePicker: "For Dates"` (or `"Always"`).
+6. NATIVE GOOGLE MAPS INTEGRATION (ZERO API KEY):
+   - Form Control (`type: "googlemap"`): On `frmCustomers` and `frmSuppliers` (which have `MapLocation`), include a `googlemap` control (`width: 360`, `height: 240`, `borderRadius: 10`) bound via `controlSource: "MapLocation"` with `mapZoom: 15`, `mapType: "Roadmap"`, `mapShowToolbar: True`, and `mapDefaultLocation: "Amman, Jordan"`.
+   - Report Control (`type: "googlemap"`): On `rptLocationsDirectory`, include a `googlemap` control (`width: 120`, `height: 132`) with `controlSource: "MapLocation"`, `mapLinkMode: "directions"`, `mapShowCaption: True`, and `ecLevel: "M"` (renders a scannable Google Maps Directions QR card in Print Preview/PDF). Apply via `oa_patch_report_control` if needed.
+   - Built-in Maps VBA Helpers: Use OpenAccess Studio's native VBA functions directly without external libraries: `OpenGoogleMaps(location, [zoom])`, `OpenGoogleMapsDirections(origin, destination)`, `MapsBuildUrl(location, [zoom])`, `MapsExtractCoords(urlOrText)`, and `MapsDistanceKm(lat1, lng1, lat2, lng2)`.
 
-### Strict Architectural & Tool Rules
-1. **SINGLE-FILE OPENACCESS ARCHITECTURE:** Use ONLY the `oa_*` tools (`oa_create_form_from_spec`, `oa_generate_form`, `oa_create_master_detail_form`, `oa_create_tree_crud_form`, `oa_generate_report`, `oa_create_report_from_spec`, `oa_save_module`, `oa_attach_event_vba`, `oa_save_config`, `oa_validate_app_object`). Do NOT use `oa_clone_access_form`, `oa_clone_access_report`, or COM batch tools, and never query `USysOA_*` directly with raw SQL.
-2. **PIXEL-ONLY FORM LAYOUTS (NO TWIPS):** All form and control dimensions (`width`, `sections.header.height`, `sections.detail.height`, `left`, `top`, `height`) MUST be in CSS **pixels (px)**, NEVER MS Access Twips. Target desktop proportions: form width `900–1060` px, detail height `520–680` px, buttons/textboxes `28–36` px tall, labels `22–28` px tall.
-3. **EXPLICIT TOP-LEVEL `controls` ARRAY:** When calling `oa_create_form_from_spec`, ALWAYS pass all controls in the top-level `spec["controls"]` list using canonical section names (`"header"`, `"detail"`, `"footer"`), with unique control `name` values and proper number formatting (`"Standard"`, `"Currency"`, or `"Integer"` for numeric KPIs).
-4. **ZERO TEMPORARY TABLES FOR TREES:** Use native `treeview` controls (`showPrintButton: true`, linked `searchControl`) and reports with `tree_mode: {"enabled": true, ...}`.
-
-### Phase 2 Execution Plan (Execute in Order)
-1. **Inspect Existing Schema:** Call `list_tables` and `list_queries` (and `describe_table` as needed) on `<Database Path>` to confirm exact table, query, and column names.
-2. **Create OpenAccess Forms (in `USysOA_AppStore`):**
-   - **Main Menu / Executive Dashboard (`frmMainMenu`):** Use `oa_create_form_from_spec` with `width: 980`, `sections: {"header": {"height": 64, "visible": True}, "detail": {"height": 600, "visible": True}}`, `bgEffect: "Aurora"` (`bgOpacity: 85`), header title label, 3–4 KPI summary textboxes (`=DCount(...)` / `=DSum(...)` with `format: "Standard"` or `"Currency"`), an optional interactive Chart control (with `chartDateGroup: "Month"`, `chartAggregate: "sum"`, `chartInteractive: True`), and clean navigation buttons wired via `oa_attach_event_vba` (`DoCmd.OpenForm` / `DoCmd.OpenReport`).
-   - **Master-Detail Form:** Use `oa_create_master_detail_form` for the primary transactional pair (e.g., Invoices + InvoiceItems), with FK ComboBoxes (`columnWidths: '0";2"'`) and optional QR Code (`include_qrcode_field`).
-   - **Hierarchical TreeView Form (if the domain has a hierarchy):** Use `oa_create_tree_crud_form` with live search (`include_search=True`) and built-in Print Tree bar.
-   - **Master Data Entry Forms:** Use `oa_generate_form` for remaining core tables, ensuring lookup ComboBoxes display readable names rather than raw IDs.
-3. **Create OpenAccess Reports (in `USysOA_AppStore`):**
-   - **Grouped Summary Report:** Use `oa_generate_report` with a verified `group_field` that exists in the chosen `record_source`, `aggregates` (Sum/Count), A4 layout, and `=PageOfPages` footer.
-   - **Hierarchical Tree Report (if applicable):** Use `oa_generate_report` with `tree_mode={"enabled": True, "keyField": "...", "parentField": "...", "displayField": "...", "codeField": "...", "maxLevel": 2}`.
-   - **Additional Analytical Report:** Generate at least 1 more tabular/grouped report from a verified saved query.
-4. **Create Shared VBA Module & Event Handlers:**
-   - Call `oa_save_module` to create `modAppHelpers` with `Option Explicit` and OpenAccess-compatible utility functions.
-   - Call `oa_attach_event_vba` to bind every navigation button's `On Click` event on `frmMainMenu` and any form `On Load` / `After Update` events cleanly to `[Event Procedure]`.
-5. **Configure Startup & Datasheet Lookups:**
-   - Call `oa_save_config` to set `appTitle`, `startupForm: "frmMainMenu"`, `theme: "classic"`, `singleWindowMode: True`, and `tableLookups` for every foreign key column so Datasheet View displays readable names instead of raw IDs.
-6. **Mandatory Quality & Integrity Audit:**
-   - Run `oa_validate_app_object` on EVERY Form and EVERY Report created. Fix ANY error immediately (including empty controls, missing detail fields, invalid group fields, or unbound events) and re-validate until `valid: true` (`0 errors`) for ALL objects.
+Phase 2 Execution Plan (Execute in Order)
+1. Inspect Existing Schema: Call `list_tables` and `query_database_context` on `C:\Users\it\Desktop\Concat\openaccess.accdb` to confirm exact table, saved query, and column names.
+2. Create OpenAccess Forms (in USysOA_AppStore):
+   - Main Menu / Executive Dashboard (`frmMainMenu`): Use `oa_create_form_from_spec` with `width: 980`, `sections: {"header": {"height": 64, "visible": True}, "detail": {"height": 600, "visible": True}}`, `bgEffect: "Aurora"` (`bgOpacity: 85`), header title label, 4 rounded KPI summary textboxes (`=DCount(...)` / `=DSum(...)` with `format: "Standard"` or `"Currency"`, `borderRadius: 10`), an interactive Monthly Sales Chart control (`chartDateGroup: "Month"`, `chartAggregate: "sum"`, `chartInteractive: True`, `borderRadius: 10`), and clean rounded navigation buttons (`borderRadius: 8`) wired via `oa_attach_event_vba` (`DoCmd.OpenForm` / `DoCmd.OpenReport`).
+   - Master-Detail Form (`frmInvoices` + `subInvoiceLines`): Use `oa_create_master_detail_form` with FK ComboBoxes (`columnWidths: '0";2"'`), Modern DatePicker (`showDatePicker: "For Dates"`), and `borderRadius: 6` via `oa_patch_form_control`.
+   - Hierarchical TreeView Form (`frmChartOfAccounts`): Use `oa_create_tree_crud_form` with live search (`include_search=True`) and built-in Print Tree bar.
+   - Master Data Entry Forms (`frmCustomers`, `frmSuppliers`, `frmProducts`, `frmPurchases`, `frmJournalEntries`): Ensure lookup ComboBoxes display readable names, date fields use `datepicker`, inputs/buttons use `borderRadius: 6`, and `frmCustomers` & `frmSuppliers` include a bound `googlemap` control.
+3. Create OpenAccess Reports (in USysOA_AppStore):
+   - `rptSalesByCustomer`: Grouped summary report via `oa_generate_report` with verified `group_field`, aggregates (`Sum`/`Count`), A4 layout, and `=PageOfPages` footer.
+   - `rptChartOfAccountsTree`: Hierarchical Tree Report via `oa_generate_report` with `tree_mode={"enabled": True, "keyField": "AccountID", "parentField": "ParentAccountID", "displayField": "AccountName", "codeField": "AccountCode", "maxLevel": 2}`.
+   - `rptStockStatus` & `rptTrialBalance`: Analytical tabular reports from verified saved queries.
+   - `rptLocationsDirectory`: Location report including a `googlemap` control (`mapLinkMode: "directions"`, `mapShowCaption: True`, `ecLevel: "M"`) for printable scan-for-directions QR cards.
+4. Create Shared VBA Module & Event Handlers:
+   - Call `oa_save_module` to create `modAppHelpers` with `Option Explicit` and OpenAccess-compatible utility functions (including Google Maps helpers using `OpenGoogleMaps` / `OpenGoogleMapsDirections` / `MapsDistanceKm`).
+   - Call `oa_attach_event_vba` to bind every navigation button's On Click event on `frmMainMenu` and form Open Map events cleanly to `[Event Procedure]`.
+5. Configure Startup & Datasheet Lookups:
+   - Call `oa_save_config` to set `appTitle: "OpenAccess ERP Showcase"`, `startupForm: "frmMainMenu"`, `theme: "classic"`, `singleWindowMode: True`, and `tableLookups` for every foreign key column.
+6. Mandatory Quality & Integrity Audit:
+   - Run `oa_validate_app_object` on EVERY Form and EVERY Report created. Fix ANY error immediately and re-validate until `valid: true` (0 errors) for ALL objects.
    - Call `oa_list_objects` and `export_graphify_graph` to confirm all objects are saved in `USysOA_AppStore`.
+7. Launch Finished App Live on Screen:
+   - Launch OpenAccess Studio in the foreground so `frmMainMenu` (with Aurora dashboard, KPIs, and interactive chart) opens automatically for Camtasia recording:
+     Start-Process "F:\NEW_MSACCESS\bin\OpenAccessStudio_win64.exe" -ArgumentList '"C:\Users\it\Desktop\Concat\openaccess.accdb"'
 
-### Final Output
-Return a concise summary listing: all forms (with control counts), reports, VBA modules, startup config, dependency graph files, and validation results confirming `0 errors` across every object.
+Final Output
+Return a concise summary listing: all forms (with control counts, DatePickers, Rounded Corners, and Google Maps controls), reports, VBA modules, startup config, dependency graph files, and validation results confirming 0 errors across every object.
 prompt end
 ---
 
