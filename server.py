@@ -491,6 +491,67 @@ def list_tables(db_name: str, include_system: bool = False) -> str:
         return f"Error: {str(e)}"
 
 
+@mcp.tool()
+def list_queries(db_name: str) -> str:
+    """List saved queries (QueryDefs) in the database."""
+    path = get_db_path(db_name)
+    if not os.path.exists(path):
+        return f"Error: Database not found at {path}"
+    names: List[str] = []
+    # 1. Headless DAO path (returns all Access QueryDefs cleanly)
+    try:
+        with _com_apartment():
+            for progid in ("DAO.DBEngine.120", "DAO.DBEngine.36", "DAO.DBEngine"):
+                try:
+                    dbe = win32com.client.Dispatch(progid)
+                    db = dbe.OpenDatabase(path, False, True)
+                    try:
+                        for qd in db.QueryDefs:
+                            qname = str(qd.Name or "")
+                            if qname and not qname.startswith("~"):
+                                names.append(qname)
+                    finally:
+                        db.Close()
+                        del db
+                        del dbe
+                    break
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    # 2. Fallback via pyodbc VIEW catalog
+    if not names:
+        try:
+            driver = get_driver()
+            with pyodbc.connect(f"DRIVER={{{driver}}};DBQ={path};") as conn:
+                cursor = conn.cursor()
+                for row in cursor.tables(tableType='VIEW'):
+                    qname = str(row.table_name or "")
+                    if qname and not qname.startswith("~"):
+                        names.append(qname)
+        except Exception as e:
+            return f"Error: {str(e)}"
+    if names:
+        return "Queries:\n" + "\n".join(f"- {n}" for n in sorted(set(names), key=str.lower))
+    return "No saved queries found"
+
+
+@mcp.tool()
+def describe_table(db_name: str, table_name: str) -> dict:
+    """Inspect columns, data types, and foreign keys of a table or saved query."""
+    path = get_db_path(db_name)
+    if not os.path.exists(path):
+        return {"success": False, "error": f"Database not found at {path}"}
+    cols, fks = _oa_inspect_source_schema(path, table_name)
+    return {
+        "success": True,
+        "source": table_name,
+        "columns_count": len(cols),
+        "columns": cols,
+        "foreign_keys": fks
+    }
+
+
 def fix_access_sql_syntax(sql: str) -> str:
     """Fix common Access SQL syntax issues (double-quoted literals & multi-JOIN parentheses) without corrupting Format()."""
     protected_patterns = []
@@ -1039,10 +1100,13 @@ def oa_generate_form(
     include_search: bool = False,
     include_crud_buttons: bool = True,
     bg_effect: str = "None",
+    include_map_field: str = "",
+    border_radius: int = 6,
     custom_instructions: str = ""
 ) -> dict:
     """Generate and save a complete OpenAccess Form (schema v3) directly in USysOA_AppStore.
-    Auto-configures smart FK ComboBoxes (displaying name columns with 0";2" widths), optional TreeView with
+    Auto-configures smart FK ComboBoxes (displaying name columns with 0";2" widths), Modern DatePickers for DATETIME columns,
+    Rounded Corners (borderRadius), optional bound Google Map control (include_map_field), optional TreeView with
     built-in Print Tree bar, optional animated background (Rain/SunClouds/Aurora/NightStars/Particles), and CRUD buttons.
     """
     path = get_db_path(db_name)
@@ -1053,7 +1117,7 @@ def oa_generate_form(
         columns_info=cols, foreign_keys=fks, form_type=form_type,
         include_treeview=include_treeview, treeview_config=treeview_config,
         include_search=include_search, include_crud_buttons=include_crud_buttons,
-        bg_effect=bg_effect
+        bg_effect=bg_effect, include_map_field=include_map_field, border_radius=border_radius
     )
     if "qrcode" in (custom_instructions or "").lower() or "qr" in (custom_instructions or "").lower():
         ctrls = form_def.get("controls", [])
@@ -1242,7 +1306,10 @@ def oa_clone_access_report(
 
 @mcp.tool()
 def oa_create_form_from_spec(db_name: str, form_name: str, spec: Any) -> dict:
-    """Create a complete OpenAccess Form (schema v3, supports bgEffect & TreeView Print) directly in USysOA_AppStore.
+    """Create a complete OpenAccess Form (schema v3) directly in USysOA_AppStore.
+    Supports bgEffect, TreeView Print, Rounded Corners (borderRadius: 0-64), Modern DatePicker (type: 'datepicker',
+    showDatePicker: 'For Dates'|'Always'|'Never'), and native Google Map (type: 'googlemap', controlSource, sourceControl,
+    mapZoom, mapType: 'Roadmap'|'Satellite'|'Hybrid'|'Terrain', mapShowToolbar, mapDefaultLocation).
     IMPORTANT:
     1) All dimensions (width, sections.*.height, controls[*].left/top/width/height) MUST be in CSS Pixels (NOT Twips). Typical form width is 860-1100 px and control height is 28-36 px.
     2) Pass controls in top-level spec['controls'] as a list of dicts, e.g.:
@@ -1250,8 +1317,10 @@ def oa_create_form_from_spec(db_name: str, form_name: str, spec: Any) -> dict:
         "sections": {"header": {"height": 56, "visible": True}, "detail": {"height": 540, "visible": True}},
         "controls": [
           {"type": "label", "name": "lblTitle", "section": "header", "caption": "ERP Main Menu", "left": 24, "top": 12, "width": 400, "height": 32, "fontSize": 18, "fontWeight": "bold"},
-          {"type": "textbox", "name": "txtKpi", "section": "detail", "controlSource": "=DCount('*','Customers')", "left": 24, "top": 24, "width": 180, "height": 32},
-          {"type": "button", "name": "btnCustomers", "section": "detail", "caption": "Customers", "left": 24, "top": 96, "width": 180, "height": 36}
+          {"type": "textbox", "name": "txtKpi", "section": "detail", "controlSource": "=DCount('*','Customers')", "left": 24, "top": 24, "width": 180, "height": 32, "borderRadius": 10},
+          {"type": "datepicker", "name": "dtpOrderDate", "section": "detail", "controlSource": "OrderDate", "left": 24, "top": 68, "width": 180, "height": 28, "showDatePicker": "For Dates", "borderRadius": 6},
+          {"type": "googlemap", "name": "mapCustomer", "section": "detail", "controlSource": "MapLocation", "left": 240, "top": 24, "width": 360, "height": 240, "mapZoom": 15, "mapType": "Roadmap", "mapShowToolbar": True, "borderRadius": 10},
+          {"type": "button", "name": "btnCustomers", "section": "detail", "caption": "Customers", "left": 24, "top": 112, "width": 180, "height": 36, "borderRadius": 8}
         ]}"""
     path = get_db_path(db_name)
     if isinstance(spec, str):
@@ -1270,9 +1339,11 @@ def oa_create_master_detail_form(
     link_master_field: str = "",
     link_child_field: str = "",
     include_qrcode_field: str = "",
-    include_crud_buttons: bool = True
+    include_crud_buttons: bool = True,
+    include_map_field: str = "",
+    border_radius: int = 6
 ) -> dict:
-    """Create a Master-Detail OpenAccess Form with embedded linked Subform directly in USysOA_AppStore (zero COM)."""
+    """Create a Master-Detail OpenAccess Form with embedded linked Subform, Modern DatePickers, Rounded Corners, and optional QR/Google Map in USysOA_AppStore (zero COM)."""
     path = get_db_path(db_name)
     m_cols, m_fks = _oa_inspect_source_schema(path, master_source)
     d_cols, _ = _oa_inspect_source_schema(path, detail_source)
@@ -1280,7 +1351,8 @@ def oa_create_master_detail_form(
         db_path=path, form_name=form_name, master_source=master_source, detail_source=detail_source,
         master_cols=m_cols, detail_cols=d_cols, master_fks=m_fks,
         link_master_field=link_master_field, link_child_field=link_child_field,
-        include_qrcode_field=include_qrcode_field, include_crud_buttons=include_crud_buttons
+        include_qrcode_field=include_qrcode_field, include_crud_buttons=include_crud_buttons,
+        include_map_field=include_map_field, border_radius=border_radius
     )
 
 
@@ -1339,7 +1411,11 @@ def oa_attach_event_vba(
 
 @mcp.tool()
 def oa_create_report_from_spec(db_name: str, report_name: str, spec: Any) -> dict:
-    """Create a 7-band OpenAccess Report (schema v2 + optional treeMode) directly in USysOA_AppStore."""
+    """Create a 7-band OpenAccess Report (schema v2 + optional treeMode) directly in USysOA_AppStore.
+    Supports native Google Map QR cards (type: 'googlemap' with controlSource, mapLinkMode: 'directions'|'search',
+    mapShowCaption: True, mapDefaultLocation, ecLevel: 'M'; or shortcut spec['include_map_field']),
+    Rounded Corners (borderRadius), and pagination modes (detailForceNewPage, groupForceNewPage, reportHeaderMode,
+    pageHeaderMode, pageFooterMode)."""
     path = get_db_path(db_name)
     if isinstance(spec, str):
         spec = json.loads(spec)

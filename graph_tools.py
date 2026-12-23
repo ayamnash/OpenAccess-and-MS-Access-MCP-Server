@@ -42,7 +42,7 @@ DAO_DATA_TYPES = {
 # DAO Field Attribute Flags
 DB_AUTO_INCR_FIELD = 16
 
-INTERNAL_TABLE_PREFIXES = ("msys", "~", "oa_sys")
+INTERNAL_TABLE_PREFIXES = ("msys", "usys", "~", "oa_sys")
 PROTECTED_ENC_PREFIX = "OAENC1:"
 
 
@@ -391,9 +391,10 @@ class AccessGraphEngine:
         self._extract_oa_app_store_from_dao(dao)
 
     def _extract_oa_app_store_from_dao(self, dao) -> None:
-        """Read OpenAccess Studio Forms, Reports & Modules from OA_SysAppStore via DAO."""
+        """Read OpenAccess Studio Forms, Reports & Modules from USysOA_AppStore (or legacy store) via DAO."""
         rows = []
-        for tbl_name in ("OA_SysAppStore", "~OAApplicationStore"):
+        store_name = "USysOA_AppStore"
+        for tbl_name in ("USysOA_AppStore", "OA_SysAppStore", "~OAApplicationStore"):
             try:
                 rs = dao.OpenRecordset(tbl_name)
                 try:
@@ -406,17 +407,19 @@ class AccessGraphEngine:
                         rs.MoveNext()
                 finally:
                     rs.Close()
+                store_name = tbl_name
                 break
             except Exception:
                 continue
         if rows:
-            self._ingest_oa_app_store_rows(rows)
+            self._ingest_oa_app_store_rows(rows, storage_name=store_name)
 
     def extract_oa_app_store_from_pyodbc(self, pyodbc_conn) -> None:
-        """Read OpenAccess Studio Forms, Reports & Modules from OA_SysAppStore via pyodbc."""
+        """Read OpenAccess Studio Forms, Reports & Modules from USysOA_AppStore (or legacy store) via pyodbc."""
         rows = []
+        store_name = "USysOA_AppStore"
         cursor = pyodbc_conn.cursor()
-        for tbl_name in ("OA_SysAppStore", "~OAApplicationStore"):
+        for tbl_name in ("USysOA_AppStore", "OA_SysAppStore", "~OAApplicationStore"):
             try:
                 cursor.execute(f"SELECT [ObjType], [ObjName], [Payload] FROM [{tbl_name}]")
                 for r in cursor.fetchall():
@@ -425,14 +428,15 @@ class AccessGraphEngine:
                     payload = str(r[2] or "")
                     if otype and oname:
                         rows.append((otype, oname, payload))
+                store_name = tbl_name
                 break
             except Exception:
                 continue
         if rows:
-            self._ingest_oa_app_store_rows(rows)
+            self._ingest_oa_app_store_rows(rows, storage_name=store_name)
 
-    def _ingest_oa_app_store_rows(self, rows: List[tuple]) -> None:
-        """Parse OA_SysAppStore payloads and connect Forms/Reports to Tables, Queries, and Modules."""
+    def _ingest_oa_app_store_rows(self, rows: List[tuple], storage_name: str = "USysOA_AppStore") -> None:
+        """Parse USysOA_AppStore payloads and connect Forms/Reports to Tables, Queries, and Modules."""
         pending_links: List[tuple] = []
 
         for otype, oname, payload in rows:
@@ -449,7 +453,7 @@ class AccessGraphEngine:
                     "object_name": oname,
                     "module_type": "OpenAccess VBA",
                     "line_count": line_cnt,
-                    "storage": "OA_SysAppStore"
+                    "storage": storage_name
                 })
                 continue
 
@@ -471,7 +475,7 @@ class AccessGraphEngine:
                     "object_name": oname,
                     "record_source": rec_src,
                     "controls_count": len(controls),
-                    "storage": "OA_SysAppStore"
+                    "storage": storage_name
                 })
 
                 if rec_src:

@@ -391,6 +391,11 @@ def create_blank_report_def(report_name: str, record_source: str = "") -> Dict[s
         "paperSize": "A4",
         "orientation": "portrait",
         "rightToLeft": False,
+        "detailForceNewPage": "none",
+        "groupForceNewPage": "none",
+        "reportHeaderMode": "first",
+        "pageHeaderMode": "all",
+        "pageFooterMode": "all",
         "onOpen": "",
         "onLoad": "",
         "hasModule": False,
@@ -459,6 +464,7 @@ def make_form_control(
         "borderColor": "",
         "borderWidth": 1,
         "borderStyle": "solid",
+        "borderRadius": 0,
         "specialEffect": "Flat",
         "anchoring": "Top Left",
         "visible": True,
@@ -502,8 +508,27 @@ def make_form_control(
         })
     elif t == "qrcode":
         ctrl.update({"sourceControl": "", "ecLevel": "L"})
+    elif t == "datepicker":
+        ctrl.update({"format": "Short Date", "showDatePicker": "For Dates"})
+    elif t == "textbox":
+        ctrl.update({"showDatePicker": "For Dates"})
+    elif t == "googlemap":
+        ctrl.update({
+            "sourceControl": "",
+            "mapZoom": 15,
+            "mapType": "Roadmap",
+            "mapShowToolbar": True,
+            "mapDefaultLocation": "Amman, Jordan"
+        })
     if extra:
         ctrl.update(extra)
+    if t in ("line", "pagebreak"):
+        ctrl.pop("borderRadius", None)
+    elif "borderRadius" in ctrl:
+        try:
+            ctrl["borderRadius"] = max(0, min(64, int(ctrl["borderRadius"])))
+        except Exception:
+            ctrl["borderRadius"] = 0
     return ctrl
 
 
@@ -1109,7 +1134,9 @@ def generate_oa_form(
     treeview_config: Optional[Dict[str, Any]] = None,
     include_search: bool = False,
     include_crud_buttons: bool = True,
-    bg_effect: str = "None"
+    bg_effect: str = "None",
+    include_map_field: str = "",
+    border_radius: int = 6
 ) -> Dict[str, Any]:
     """
     Intelligently construct a full OpenAccess Form (schema v3 / slice-9.0).
@@ -1178,8 +1205,8 @@ def generate_oa_form(
         if include_search:
             controls.append(make_form_control(
                 ctrl_type="textbox", ctrl_id=f"c_{ctrl_seq}", name="txtSearch",
-                section="detail", left=12, top=12, width=tvw_width, height=24,
-                extra={"controlTipText": "Filter tree nodes live..."}
+                section="detail", left=12, top=12, width=tvw_width, height=26,
+                extra={"controlTipText": "Filter tree nodes live...", "borderRadius": border_radius}
             ))
             ctrl_seq += 1
             tvw_top = 44
@@ -1236,7 +1263,7 @@ def generate_oa_form(
             if fk_info:
                 controls.append(make_form_control(
                     ctrl_type="combobox", ctrl_id=f"c_{ctrl_seq}", name=f"cbo_{c_name}",
-                    section="detail", left=cur_x + label_width + 8, top=field_y, width=input_width, height=row_height - 4,
+                    section="detail", left=cur_x + label_width + 8, top=field_y, width=input_width, height=row_height - 2,
                     extra={
                         "controlSource": c_name,
                         "rowSourceType": "Table/Query",
@@ -1244,31 +1271,64 @@ def generate_oa_form(
                         "boundColumn": fk_info["bound"],
                         "displayColumn": fk_info["display"],
                         "columnCount": fk_info["columnCount"],
-                        "columnWidths": fk_info["columnWidths"]
+                        "columnWidths": fk_info["columnWidths"],
+                        "borderRadius": border_radius
+                    }
+                ))
+            elif "date" in c_type or "time" in c_type:
+                controls.append(make_form_control(
+                    ctrl_type="datepicker", ctrl_id=f"c_{ctrl_seq}", name=f"dtp_{c_name}",
+                    section="detail", left=cur_x + label_width + 8, top=field_y, width=input_width, height=row_height - 2,
+                    extra={
+                        "controlSource": c_name,
+                        "format": "Short Date",
+                        "showDatePicker": "For Dates",
+                        "borderRadius": border_radius
                     }
                 ))
             else:
                 extra_props: Dict[str, Any] = {
                     "controlSource": c_name,
                     "locked": is_auto,
-                    "enabled": not is_auto
+                    "enabled": not is_auto,
+                    "borderRadius": border_radius
                 }
-                if "date" in c_type:
-                    extra_props["format"] = "Short Date"
-                elif "currency" in c_type:
+                if "currency" in c_type:
                     extra_props["format"] = "Currency"
 
                 controls.append(make_form_control(
                     ctrl_type="textbox", ctrl_id=f"c_{ctrl_seq}", name=f"txt_{c_name}",
-                    section="detail", left=cur_x + label_width + 8, top=field_y, width=input_width, height=row_height - 4,
+                    section="detail", left=cur_x + label_width + 8, top=field_y, width=input_width, height=row_height - 2,
                     extra=extra_props
                 ))
             ctrl_seq += 1
 
         field_y += row_height + gap_y
 
+    content_right = cur_x + label_width + input_width + 36
+    map_field = str(include_map_field or "").strip()
+    if map_field:
+        map_left = cur_x + label_width + input_width + 28
+        map_w, map_h = 360, 260
+        controls.append(make_form_control(
+            ctrl_type="googlemap", ctrl_id=f"c_{ctrl_seq}", name="mapLocation",
+            section="detail", left=map_left, top=12, width=map_w, height=map_h,
+            extra={
+                "controlSource": map_field,
+                "sourceControl": f"txt_{map_field}",
+                "mapZoom": 15,
+                "mapType": "Roadmap",
+                "mapShowToolbar": True,
+                "mapDefaultLocation": "Amman, Jordan",
+                "borderRadius": max(border_radius, 10)
+            }
+        ))
+        ctrl_seq += 1
+        content_right = max(content_right, map_left + map_w + 24)
+        field_y = max(field_y, 12 + map_h + 12)
+
     form_def["sections"]["detail"]["height"] = max(360, field_y + 24)
-    form_def["width"] = max(756, cur_x + label_width + input_width + 36)
+    form_def["width"] = max(756, content_right)
 
     if include_crud_buttons:
         btn_x = 12
@@ -1281,7 +1341,7 @@ def generate_oa_form(
             controls.append(make_form_control(
                 ctrl_type="button", ctrl_id=f"c_{ctrl_seq}", name=b_name,
                 section="footer", left=btn_x, top=10, width=108, height=28,
-                extra={"caption": b_cap, "fontWeight": "bold", "onClick": b_action}
+                extra={"caption": b_cap, "fontWeight": "bold", "onClick": b_action, "borderRadius": border_radius}
             ))
             ctrl_seq += 1
             btn_x += 118
@@ -2133,7 +2193,9 @@ def create_form_from_spec(
             treeview_config=spec.get("treeview_config"),
             include_search=bool(spec.get("include_search", False)),
             include_crud_buttons=bool(spec.get("include_crud_buttons", True)),
-            bg_effect=str(spec.get("bgEffect", "None"))
+            bg_effect=str(spec.get("bgEffect", "None")),
+            include_map_field=str(spec.get("include_map_field", "") or ""),
+            border_radius=int(spec.get("border_radius", 6))
         )
     else:
         form_def = create_blank_form_def(clean_name, record_source)
@@ -2198,6 +2260,8 @@ def create_form_from_spec(
         "lbl": "label", "combo": "combobox", "cbo": "combobox",
         "check": "checkbox", "chk": "checkbox", "list": "listbox", "lst": "listbox",
         "tree": "treeview", "rect": "rectangle", "box": "rectangle",
+        "date": "datepicker", "dtp": "datepicker", "calendar": "datepicker",
+        "map": "googlemap", "gmap": "googlemap", "google_map": "googlemap", "googlemaps": "googlemap",
     }
 
     for raw_c in collected_raw_controls:
@@ -2208,8 +2272,21 @@ def create_form_from_spec(
         raw_sec = str(raw_c.get("section", "detail"))
         c_sec = _sec_alias_map.get(raw_sec.lower(), raw_sec)
         c_name = str(raw_c.get("name") or f"ctl_{next_seq}")
-        default_w = 144 if c_type == "qrcode" else (240 if c_type == "treeview" else (480 if c_type == "subform" else 180))
-        default_h = 144 if c_type == "qrcode" else (260 if c_type == "treeview" else (180 if c_type == "subform" else 24))
+        default_w = (
+            360 if c_type == "googlemap" else
+            144 if c_type == "qrcode" else
+            240 if c_type == "treeview" else
+            480 if c_type == "subform" else
+            180
+        )
+        default_h = (
+            240 if c_type == "googlemap" else
+            144 if c_type == "qrcode" else
+            260 if c_type == "treeview" else
+            180 if c_type == "subform" else
+            26 if c_type == "datepicker" else
+            24
+        )
 
         c_left = int(raw_c["left"]) if "left" in raw_c else (int(raw_c["x"]) if "x" in raw_c else 12)
         c_top = int(raw_c["top"]) if "top" in raw_c else (int(raw_c["y"]) if "y" in raw_c else (auto_y if c_sec == "detail" else 12))
@@ -2281,7 +2358,9 @@ def create_master_detail_form(
     link_master_field: str = "",
     link_child_field: str = "",
     include_qrcode_field: str = "",
-    include_crud_buttons: bool = True
+    include_crud_buttons: bool = True,
+    include_map_field: str = "",
+    border_radius: int = 6
 ) -> Dict[str, Any]:
     """Create a Master-Detail OpenAccess Form in OA_SysAppStore."""
     clean_name = sanitize_oa_name(form_name)
@@ -2346,24 +2425,39 @@ def create_master_detail_form(
             fk = fk_map.get(cname.lower())
             if fk:
                 controls.append(make_form_control(
-                    "combobox", f"c_{seq}", f"cbo_{cname}", "detail", col_x + 128, row_y, 224, 24,
-                    {"controlSource": cname, "rowSourceType": "Table/Query", "rowSource": fk["rowSource"], "boundColumn": fk["bound"], "displayColumn": fk["display"], "columnCount": fk["columnCount"], "columnWidths": fk["columnWidths"]}
+                    "combobox", f"c_{seq}", f"cbo_{cname}", "detail", col_x + 128, row_y, 224, 26,
+                    {"controlSource": cname, "rowSourceType": "Table/Query", "rowSource": fk["rowSource"], "boundColumn": fk["bound"], "displayColumn": fk["display"], "columnCount": fk["columnCount"], "columnWidths": fk["columnWidths"], "borderRadius": border_radius}
+                ))
+            elif "date" in ctype or "time" in ctype:
+                controls.append(make_form_control(
+                    "datepicker", f"c_{seq}", f"dtp_{cname}", "detail", col_x + 128, row_y, 224, 26,
+                    {"controlSource": cname, "format": "Short Date", "showDatePicker": "For Dates", "borderRadius": border_radius}
                 ))
             else:
-                ex: Dict[str, Any] = {"controlSource": cname, "locked": is_auto, "enabled": not is_auto}
-                if "date" in ctype:
-                    ex["format"] = "Short Date"
-                elif "currency" in ctype:
+                ex: Dict[str, Any] = {"controlSource": cname, "locked": is_auto, "enabled": not is_auto, "borderRadius": border_radius}
+                if "currency" in ctype:
                     ex["format"] = "Currency"
-                controls.append(make_form_control("textbox", f"c_{seq}", f"txt_{cname}", "detail", col_x + 128, row_y, 224, 24, ex))
+                controls.append(make_form_control("textbox", f"c_{seq}", f"txt_{cname}", "detail", col_x + 128, row_y, 224, 26, ex))
             seq += 1
 
     form_width = 768
     if include_qrcode_field:
-        controls.append(make_form_control("qrcode", f"c_{seq}", "qrMaster", "detail", 768, 12, 144, 144, {"controlSource": include_qrcode_field, "ecLevel": "L"}))
+        controls.append(make_form_control("qrcode", f"c_{seq}", "qrMaster", "detail", 768, 12, 144, 144, {"controlSource": include_qrcode_field, "ecLevel": "L", "borderRadius": border_radius}))
         seq += 1
         form_width = 936
         max_y = max(max_y, 168)
+    if include_map_field:
+        map_x = form_width if not include_qrcode_field else 768
+        map_y = 12 if not include_qrcode_field else 168
+        map_w = 340 if not include_qrcode_field else 240
+        map_h = 220 if not include_qrcode_field else 180
+        controls.append(make_form_control(
+            "googlemap", f"c_{seq}", "mapMaster", "detail", map_x, map_y, map_w, map_h,
+            {"controlSource": include_map_field, "sourceControl": f"txt_{include_map_field}", "mapZoom": 15, "mapType": "Roadmap", "mapShowToolbar": True, "mapDefaultLocation": "Amman, Jordan", "borderRadius": max(border_radius, 10)}
+        ))
+        seq += 1
+        form_width = max(form_width, map_x + map_w + 24)
+        max_y = max(max_y, map_y + map_h + 12)
 
     sub_top = _snap12(max_y + 12)
     controls.append(make_form_control(
@@ -2383,7 +2477,7 @@ def create_master_detail_form(
             ("cmdDelete", "Delete Record", "Delete Record"),
             ("cmdRefresh", "Refresh", "Refresh"),
         ):
-            controls.append(make_form_control("button", f"c_{seq}", b_name, "footer", bx, 10, 108, 28, {"caption": b_cap, "fontWeight": "bold", "onClick": b_act}))
+            controls.append(make_form_control("button", f"c_{seq}", b_name, "footer", bx, 10, 108, 28, {"caption": b_cap, "fontWeight": "bold", "onClick": b_act, "borderRadius": border_radius}))
             seq += 1
             bx += 120
 
@@ -2696,8 +2790,8 @@ def patch_form_control(
         c_name = control_name or str(props.get("name", f"ctl_{len(controls)+1}"))
         c_left = int(props.get("left", 12))
         c_top = int(props.get("top", 12))
-        c_w = int(props.get("width", 144 if c_type == "qrcode" else 180))
-        c_h = int(props.get("height", 144 if c_type == "qrcode" else 24))
+        c_w = int(props.get("width", 360 if c_type == "googlemap" else (144 if c_type == "qrcode" else 180)))
+        c_h = int(props.get("height", 240 if c_type == "googlemap" else (144 if c_type == "qrcode" else (26 if c_type == "datepicker" else 24))))
         extra = {k: v for k, v in props.items() if k not in ("type", "id", "name", "section", "left", "top", "width", "height")}
         new_id = f"c_{len(controls) + 1}_{uuid.uuid4().hex[:4]}"
         ctrl = make_form_control(c_type, new_id, c_name, c_sec, c_left, c_top, c_w, c_h, extra)
@@ -2841,7 +2935,11 @@ def create_report_from_spec(
         if isinstance(tree_cfg, dict):
             report_def["treeMode"] = {**default_tree_mode(), **tree_cfg}
 
-    for k in ("caption", "width", "paperSize", "orientation", "rightToLeft", "onOpen", "onLoad"):
+    for k in (
+        "caption", "width", "paperSize", "orientation", "rightToLeft",
+        "detailForceNewPage", "groupForceNewPage", "reportHeaderMode", "pageHeaderMode", "pageFooterMode",
+        "onOpen", "onLoad"
+    ):
         if k in spec:
             report_def[k] = spec[k]
 
@@ -2886,6 +2984,25 @@ def create_report_from_spec(
             report_def["sections"][qr_sec]["height"] = max(report_def["sections"][qr_sec].get("height", 36), qr_size + 12)
             report_def["sections"][qr_sec]["visible"] = True
 
+    map_field = str(spec.get("include_map_field", "") or "").strip()
+    if map_field:
+        map_sec = str(spec.get("map_section", "detail"))
+        map_w = int(spec.get("map_width", 120))
+        map_h = int(spec.get("map_height", 132))
+        controls.append({
+            "id": f"rc_{seq}", "type": "googlemap", "name": "mapReportLocation", "section": map_sec,
+            "left": max(12, int(report_def.get("width", 684)) - map_w - 12), "top": 6, "width": map_w, "height": map_h,
+            "controlSource": map_field,
+            "mapLinkMode": str(spec.get("map_link_mode", "directions")),
+            "mapShowCaption": bool(spec.get("map_show_caption", True)),
+            "mapDefaultLocation": str(spec.get("map_default_location", "")),
+            "ecLevel": str(spec.get("map_ec_level", "M"))
+        })
+        seq += 1
+        if map_sec in report_def["sections"]:
+            report_def["sections"][map_sec]["height"] = max(report_def["sections"][map_sec].get("height", 36), map_h + 12)
+            report_def["sections"][map_sec]["visible"] = True
+
     for raw_c in spec.get("controls", []):
         if not isinstance(raw_c, dict):
             continue
@@ -2898,13 +3015,13 @@ def create_report_from_spec(
             "section": c_sec,
             "left": int(raw_c.get("left", 12)),
             "top": int(raw_c.get("top", 6)),
-            "width": int(raw_c.get("width", 96 if c_type == "qrcode" else (120 if c_type == "image" else 144))),
-            "height": int(raw_c.get("height", 96 if c_type == "qrcode" else (60 if c_type == "image" else 24))),
+            "width": int(raw_c.get("width", 120 if c_type in ("image", "googlemap") else (96 if c_type == "qrcode" else 144))),
+            "height": int(raw_c.get("height", 132 if c_type == "googlemap" else (96 if c_type == "qrcode" else (60 if c_type == "image" else 24)))),
             "caption": str(raw_c.get("caption", "")),
             "controlSource": str(raw_c.get("controlSource", "")),
             "runningSum": str(raw_c.get("runningSum", "none")),
             "numberFormat": str(raw_c.get("numberFormat", "general")),
-            "ecLevel": str(raw_c.get("ecLevel", "L")),
+            "ecLevel": str(raw_c.get("ecLevel", "M" if c_type == "googlemap" else "L")),
             "picture": str(raw_c.get("picture", "")),
             "sizeMode": str(raw_c.get("sizeMode", "contain")),
             "canGrow": bool(raw_c.get("canGrow", False)),
@@ -2916,6 +3033,18 @@ def create_report_from_spec(
             "onFormat": str(raw_c.get("onFormat", "")),
             "onClick": str(raw_c.get("onClick", ""))
         }
+        if c_type == "googlemap":
+            ctrl["mapLinkMode"] = str(raw_c.get("mapLinkMode", "directions"))
+            ctrl["mapShowCaption"] = bool(raw_c.get("mapShowCaption", True))
+            ctrl["mapDefaultLocation"] = str(raw_c.get("mapDefaultLocation", ""))
+        if "borderRadius" in raw_c and c_type != "line":
+            try:
+                ctrl["borderRadius"] = max(0, min(64, int(raw_c["borderRadius"])))
+            except Exception:
+                ctrl["borderRadius"] = 0
+        for extra_k, extra_v in raw_c.items():
+            if extra_k not in ctrl:
+                ctrl[extra_k] = extra_v
         controls.append(ctrl)
         seq += 1
         if c_sec in report_def["sections"]:
@@ -2989,13 +3118,13 @@ def patch_report_control(
             "id": f"rc_{len(controls) + 1}_{uuid.uuid4().hex[:4]}",
             "type": c_type, "name": c_name, "section": c_sec,
             "left": int(props.get("left", 12)), "top": int(props.get("top", 6)),
-            "width": int(props.get("width", 96 if c_type == "qrcode" else 144)),
-            "height": int(props.get("height", 96 if c_type == "qrcode" else 24)),
+            "width": int(props.get("width", 120 if c_type in ("image", "googlemap") else (96 if c_type == "qrcode" else 144))),
+            "height": int(props.get("height", 132 if c_type == "googlemap" else (96 if c_type == "qrcode" else 24))),
             "caption": str(props.get("caption", "")),
             "controlSource": str(props.get("controlSource", "")),
             "runningSum": str(props.get("runningSum", "none")),
             "numberFormat": str(props.get("numberFormat", "general")),
-            "ecLevel": str(props.get("ecLevel", "L")),
+            "ecLevel": str(props.get("ecLevel", "M" if c_type == "googlemap" else "L")),
             "picture": str(props.get("picture", "")),
             "sizeMode": str(props.get("sizeMode", "contain")),
             "canGrow": bool(props.get("canGrow", False)),
@@ -3005,6 +3134,18 @@ def patch_report_control(
             "foreColor": str(props.get("foreColor", "#1E293B")),
             "backColor": str(props.get("backColor", ""))
         }
+        if c_type == "googlemap":
+            ctrl["mapLinkMode"] = str(props.get("mapLinkMode", "directions"))
+            ctrl["mapShowCaption"] = bool(props.get("mapShowCaption", True))
+            ctrl["mapDefaultLocation"] = str(props.get("mapDefaultLocation", ""))
+        if "borderRadius" in props and c_type != "line":
+            try:
+                ctrl["borderRadius"] = max(0, min(64, int(props["borderRadius"])))
+            except Exception:
+                ctrl["borderRadius"] = 0
+        for extra_k, extra_v in props.items():
+            if extra_k not in ctrl:
+                ctrl[extra_k] = extra_v
         controls.append(ctrl)
         if c_sec in report_def.get("sections", {}):
             need_h = _snap12(ctrl["top"] + ctrl["height"] + 10)
@@ -3059,7 +3200,9 @@ def inspect_oa_object(db_path: str, object_name: str, object_type: str = "Form")
         for k in (
             "caption", "controlSource", "rowSource", "boundColumn", "displayColumn", "columnCount", "columnWidths",
             "sourceObject", "sourceControl", "searchControl", "ecLevel", "linkMasterFields", "linkChildFields",
-            "keyField", "parentField", "displayField", "codeField", "showPrintButton", "printReportName"
+            "keyField", "parentField", "displayField", "codeField", "showPrintButton", "printReportName",
+            "borderRadius", "showDatePicker", "format",
+            "mapZoom", "mapType", "mapShowToolbar", "mapDefaultLocation", "mapLinkMode", "mapShowCaption"
         ):
             if c.get(k) not in (None, ""):
                 item[k] = c[k]
@@ -3084,6 +3227,9 @@ def inspect_oa_object(db_path: str, object_name: str, object_type: str = "Form")
         "bgEffect": d.get("bgEffect") if not is_report else None,
         "paperSize": d.get("paperSize") if is_report else None,
         "orientation": d.get("orientation") if is_report else None,
+        "detailForceNewPage": d.get("detailForceNewPage") if is_report else None,
+        "groupForceNewPage": d.get("groupForceNewPage") if is_report else None,
+        "reportHeaderMode": d.get("reportHeaderMode") if is_report else None,
         "treeMode": d.get("treeMode") if is_report else None,
         "hasModule": d.get("hasModule", False),
         "moduleName": d.get("moduleName", ""),
