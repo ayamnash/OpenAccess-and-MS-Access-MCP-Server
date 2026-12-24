@@ -19,7 +19,12 @@ from typing import Dict, List, Any, Optional, Tuple
 try:
     import pyodbc
 except ImportError:
-    pyodbc = None  # Allows offline unit testing with custom connectors
+    pyodbc = None  # Optional legacy ODBC fallback
+
+try:
+    import core_bridge
+except ImportError:
+    core_bridge = None  # Optional native OpenAccess Studio --pipe bridge
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +55,11 @@ def set_connection_factory(factory) -> None:
     """Override DB connection factory (useful for automated tests)."""
     global _connection_factory
     _connection_factory = factory
+
+
+def _use_core_bridge() -> bool:
+    """Use native OpenAccess Studio --pipe bridge whenever available and no test connection factory is injected."""
+    return _connection_factory is None and core_bridge is not None and core_bridge.is_available()
 
 
 def _get_odbc_driver() -> str:
@@ -559,16 +569,46 @@ def pick_smart_display_column(cols: List[Dict[str, Any]], bound_col: str = "") -
 # --- CRUD Operations (Single-File OA_SysAppStore + Legacy Sidecar Read Fallback) ---
 
 def list_oa_objects(db_path: str, object_type: str = "all") -> Dict[str, Any]:
-    """List all OpenAccess forms, reports, and modules stored in OA_SysAppStore (plus any legacy .oa_app fallback)."""
+    """List all OpenAccess forms, reports, and modules stored in USysOA_AppStore (plus any legacy .oa_app fallback)."""
     filter_type = str(object_type or "all").strip().lower()
     forms_map: Dict[str, Dict[str, Any]] = {}
     reports_map: Dict[str, Dict[str, Any]] = {}
     modules_map: Dict[str, Dict[str, Any]] = {}
-    storage_mode = "USysOA_AppStore"
+    storage_mode = EMBEDDED_APP_TABLE
     protected_runtime = False
 
-    # 1. Primary: Read from OA_SysAppStore (or ~OAApplicationStore) inside .accdb
-    if os.path.exists(db_path) or _connection_factory is not None:
+    # 1. Primary: Native OpenAccess Studio --pipe bridge (0% Office/ODBC)
+    if _use_core_bridge() and os.path.exists(db_path):
+        try:
+            client = core_bridge.get_client()
+            try:
+                cfg_meta = client.app_get_config(db_path)
+                protected_runtime = bool(cfg_meta.get("protectedRuntime"))
+            except Exception:
+                pass
+            rpc_filter = "" if filter_type == "all" else filter_type
+            for obj in client.app_list_objects(db_path, rpc_filter):
+                ot = str(obj.get("type") or "").strip()
+                on = str(obj.get("name") or "").strip()
+                if not ot or not on:
+                    continue
+                item = {
+                    "name": on,
+                    "type": ot,
+                    "storage": EMBEDDED_APP_TABLE,
+                    "encrypted": protected_runtime,
+                }
+                ot_low = ot.lower()
+                if ot_low == "form" and filter_type in ("all", "form", "forms"):
+                    forms_map[on.lower()] = item
+                elif ot_low == "report" and filter_type in ("all", "report", "reports"):
+                    reports_map[on.lower()] = item
+                elif ot_low == "module" and filter_type in ("all", "module", "modules"):
+                    modules_map[on.lower()] = item
+        except Exception as e:
+            logger.warning(f"Core bridge list_oa_objects failed for {db_path}: {e}")
+    # 1b. Legacy ODBC fallback when OpenAccess Studio EXE is not present
+    elif os.path.exists(db_path) or _connection_factory is not None:
         try:
             with _connect_db(db_path) as conn:
                 store_tbl = _resolve_read_store_table(conn)
@@ -600,7 +640,7 @@ def list_oa_objects(db_path: str, object_type: str = "all") -> Dict[str, Any]:
                         elif ot_low == "module" and filter_type in ("all", "module", "modules"):
                             modules_map[on.lower()] = item
         except Exception as e:
-            logger.warning(f"Could not read OA_SysAppStore from {db_path}: {e}")
+            logger.warning(f"Could not read USysOA_AppStore from {db_path}: {e}")
 
     # 2. Legacy sidecar read-only merge (so un-migrated .oa_app items remain visible)
     base_dir = db_path + ".oa_app"
@@ -646,27 +686,41 @@ def list_oa_objects(db_path: str, object_type: str = "all") -> Dict[str, Any]:
 
 
 def get_oa_form(db_path: str, form_name: str) -> Dict[str, Any]:
-    """Read an OpenAccess form definition (JSON schema v3) from OA_SysAppStore (with .oa_app fallback)."""
+    """Read an OpenAccess form definition (JSON schema v3) from USysOA_AppStore (with .oa_app fallback)."""
     clean_name = sanitize_oa_name(form_name)
-    try:
-        with _connect_db(db_path) as conn:
-            payload, updated_utc, tbl = _read_store_payload(conn, "Form", clean_name)
-            if payload is not None:
-                if payload.startswith(PROTECTED_ENC_PREFIX):
-                    return {"success": False, "error": f"Form '{clean_name}' is encrypted inside a Protected Runtime (.oade)."}
-                definition = json.loads(payload)
+    if _use_core_bridge() and os.path.exists(db_path):
+        try:
+            res = core_bridge.get_client().app_get_form(db_path, clean_name)
+            definition = res.get("definition")
+            if isinstance(definition, dict):
                 return {
                     "success": True,
-                    "name": clean_name,
-                    "storage": tbl,
-                    "updated_utc": updated_utc,
+                    "name": str(res.get("name") or clean_name),
+                    "storage": EMBEDDED_APP_TABLE,
                     "controls_count": len(definition.get("controls", [])),
-                    "definition": definition
+                    "definition": definition,
                 }
-    except Exception as e:
-        logger.debug(f"OA_SysAppStore read fallback for form '{clean_name}': {e}")
+        except Exception as e:
+            logger.debug(f"Core bridge get_oa_form fallback for '{clean_name}': {e}")
+    else:
+        try:
+            with _connect_db(db_path) as conn:
+                payload, updated_utc, tbl = _read_store_payload(conn, "Form", clean_name)
+                if payload is not None:
+                    if payload.startswith(PROTECTED_ENC_PREFIX):
+                        return {"success": False, "error": f"Form '{clean_name}' is encrypted inside a Protected Runtime (.oade)."}
+                    definition = json.loads(payload)
+                    return {
+                        "success": True,
+                        "name": clean_name,
+                        "storage": tbl,
+                        "updated_utc": updated_utc,
+                        "controls_count": len(definition.get("controls", [])),
+                        "definition": definition
+                    }
+        except Exception as e:
+            logger.debug(f"USysOA_AppStore read fallback for form '{clean_name}': {e}")
 
-    # Legacy sidecar fallback
     legacy_path = os.path.join(get_oa_app_dir(db_path, "forms", create=False), f"{clean_name}.json")
     if os.path.exists(legacy_path):
         with open(legacy_path, "r", encoding="utf-8") as f:
@@ -735,8 +789,10 @@ def _normalize_form_twips_to_px(form_def: Dict[str, Any]) -> bool:
     return True
 
 
+
+
 def save_oa_form(db_path: str, form_name: str, definition: Any) -> Dict[str, Any]:
-    """Save an OpenAccess form definition (JSON schema v3) directly into OA_SysAppStore."""
+    """Save an OpenAccess form definition (JSON schema v3) directly into USysOA_AppStore."""
     clean_name = sanitize_oa_name(form_name)
     if isinstance(definition, str):
         try:
@@ -753,6 +809,21 @@ def save_oa_form(db_path: str, form_name: str, definition: Any) -> Dict[str, Any
         definition["controls"] = []
 
     _normalize_form_twips_to_px(definition)
+
+    if _use_core_bridge():
+        try:
+            core_bridge.get_client().app_save_form(db_path, clean_name, definition)
+            return {
+                "success": True,
+                "name": clean_name,
+                "storage": EMBEDDED_APP_TABLE,
+                "updated_utc": _utc_stamp(),
+                "snapshot_created": True,
+                "controls_count": len(definition.get("controls", [])),
+                "message": f"Form '{clean_name}' saved directly in {EMBEDDED_APP_TABLE}."
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
 
     payload = json.dumps(definition, ensure_ascii=False)
     with _connect_db(db_path) as conn:
@@ -772,25 +843,40 @@ def save_oa_form(db_path: str, form_name: str, definition: Any) -> Dict[str, Any
 
 
 def get_oa_report(db_path: str, report_name: str) -> Dict[str, Any]:
-    """Read an OpenAccess report definition (JSON schema v2) from OA_SysAppStore (with .oa_app fallback)."""
+    """Read an OpenAccess report definition (JSON schema v2) from USysOA_AppStore (with .oa_app fallback)."""
     clean_name = sanitize_oa_name(report_name)
-    try:
-        with _connect_db(db_path) as conn:
-            payload, updated_utc, tbl = _read_store_payload(conn, "Report", clean_name)
-            if payload is not None:
-                if payload.startswith(PROTECTED_ENC_PREFIX):
-                    return {"success": False, "error": f"Report '{clean_name}' is encrypted inside a Protected Runtime (.oade)."}
-                definition = json.loads(payload)
+    if _use_core_bridge() and os.path.exists(db_path):
+        try:
+            res = core_bridge.get_client().app_get_report(db_path, clean_name)
+            definition = res.get("definition")
+            if isinstance(definition, dict):
                 return {
                     "success": True,
-                    "name": clean_name,
-                    "storage": tbl,
-                    "updated_utc": updated_utc,
+                    "name": str(res.get("name") or clean_name),
+                    "storage": EMBEDDED_APP_TABLE,
                     "controls_count": len(definition.get("controls", [])),
-                    "definition": definition
+                    "definition": definition,
                 }
-    except Exception as e:
-        logger.debug(f"OA_SysAppStore read fallback for report '{clean_name}': {e}")
+        except Exception as e:
+            logger.debug(f"Core bridge get_oa_report fallback for '{clean_name}': {e}")
+    else:
+        try:
+            with _connect_db(db_path) as conn:
+                payload, updated_utc, tbl = _read_store_payload(conn, "Report", clean_name)
+                if payload is not None:
+                    if payload.startswith(PROTECTED_ENC_PREFIX):
+                        return {"success": False, "error": f"Report '{clean_name}' is encrypted inside a Protected Runtime (.oade)."}
+                    definition = json.loads(payload)
+                    return {
+                        "success": True,
+                        "name": clean_name,
+                        "storage": tbl,
+                        "updated_utc": updated_utc,
+                        "controls_count": len(definition.get("controls", [])),
+                        "definition": definition
+                    }
+        except Exception as e:
+            logger.debug(f"USysOA_AppStore read fallback for report '{clean_name}': {e}")
 
     legacy_path = os.path.join(get_oa_app_dir(db_path, "reports", create=False), f"{clean_name}.json")
     if os.path.exists(legacy_path):
@@ -809,7 +895,7 @@ def get_oa_report(db_path: str, report_name: str) -> Dict[str, Any]:
 
 
 def save_oa_report(db_path: str, report_name: str, definition: Any) -> Dict[str, Any]:
-    """Save an OpenAccess report definition (JSON schema v2) directly into OA_SysAppStore."""
+    """Save an OpenAccess report definition (JSON schema v2) directly into USysOA_AppStore."""
     clean_name = sanitize_oa_name(report_name)
     if isinstance(definition, str):
         try:
@@ -826,6 +912,21 @@ def save_oa_report(db_path: str, report_name: str, definition: Any) -> Dict[str,
         definition["controls"] = []
     if "treeMode" not in definition or not isinstance(definition["treeMode"], dict):
         definition["treeMode"] = default_tree_mode()
+
+    if _use_core_bridge():
+        try:
+            core_bridge.get_client().app_save_report(db_path, clean_name, definition)
+            return {
+                "success": True,
+                "name": clean_name,
+                "storage": EMBEDDED_APP_TABLE,
+                "updated_utc": _utc_stamp(),
+                "snapshot_created": True,
+                "controls_count": len(definition.get("controls", [])),
+                "message": f"Report '{clean_name}' saved directly in {EMBEDDED_APP_TABLE}."
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
 
     payload = json.dumps(definition, ensure_ascii=False)
     with _connect_db(db_path) as conn:
@@ -845,23 +946,31 @@ def save_oa_report(db_path: str, report_name: str, definition: Any) -> Dict[str,
 
 
 def get_oa_module(db_path: str, module_name: str) -> Dict[str, Any]:
-    """Read an OpenAccess VBA module from OA_SysAppStore (with .oa_app fallback)."""
+    """Read an OpenAccess VBA module from USysOA_AppStore (with .oa_app fallback)."""
     clean_name = sanitize_oa_name(module_name)
     code = None
     storage = None
     updated_utc = ""
 
-    try:
-        with _connect_db(db_path) as conn:
-            payload, ut, tbl = _read_store_payload(conn, "Module", clean_name)
-            if payload is not None:
-                if payload.startswith(PROTECTED_ENC_PREFIX):
-                    return {"success": False, "error": f"Module '{clean_name}' is encrypted inside a Protected Runtime (.oade)."}
-                code = payload
-                storage = tbl
-                updated_utc = ut or ""
-    except Exception as e:
-        logger.debug(f"OA_SysAppStore read fallback for module '{clean_name}': {e}")
+    if _use_core_bridge() and os.path.exists(db_path):
+        try:
+            res = core_bridge.get_client().app_get_module(db_path, clean_name)
+            code = str(res.get("code") or "")
+            storage = EMBEDDED_APP_TABLE
+        except Exception as e:
+            logger.debug(f"Core bridge get_oa_module fallback for '{clean_name}': {e}")
+    else:
+        try:
+            with _connect_db(db_path) as conn:
+                payload, ut, tbl = _read_store_payload(conn, "Module", clean_name)
+                if payload is not None:
+                    if payload.startswith(PROTECTED_ENC_PREFIX):
+                        return {"success": False, "error": f"Module '{clean_name}' is encrypted inside a Protected Runtime (.oade)."}
+                    code = payload
+                    storage = tbl
+                    updated_utc = ut or ""
+        except Exception as e:
+            logger.debug(f"USysOA_AppStore read fallback for module '{clean_name}': {e}")
 
     if code is None:
         legacy_path = os.path.join(get_oa_app_dir(db_path, "modules", create=False), f"{clean_name}.bas")
@@ -889,7 +998,7 @@ def get_oa_module(db_path: str, module_name: str) -> Dict[str, Any]:
 
 
 def save_oa_module(db_path: str, module_name: str, code: str) -> Dict[str, Any]:
-    """Save an OpenAccess VBA module directly into OA_SysAppStore."""
+    """Save an OpenAccess VBA module directly into USysOA_AppStore."""
     clean_name = sanitize_oa_name(module_name)
     lines = str(code or "").splitlines()
     clean_lines = []
@@ -903,15 +1012,32 @@ def save_oa_module(db_path: str, module_name: str, code: str) -> Dict[str, Any]:
         clean_lines.append(line)
 
     sanitized_code = "\r\n".join(clean_lines)
+    procs = re.findall(
+        r'^\s*(?:Public|Private|Friend)?\s*(?:Static)?\s*(?:Sub|Function|Property\s+(?:Get|Let|Set))\s+([a-zA-Z0-9_]+)',
+        sanitized_code, re.MULTILINE | re.IGNORECASE
+    )
+
+    if _use_core_bridge():
+        try:
+            core_bridge.get_client().app_save_module(db_path, clean_name, sanitized_code)
+            return {
+                "success": True,
+                "name": clean_name,
+                "storage": EMBEDDED_APP_TABLE,
+                "updated_utc": _utc_stamp(),
+                "snapshot_created": True,
+                "procedures_count": len(procs),
+                "procedures": procs,
+                "message": f"VBA module '{clean_name}' saved directly in {EMBEDDED_APP_TABLE}."
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     with _connect_db(db_path) as conn:
         wres = _write_store_payload(conn, "Module", clean_name, sanitized_code, create_snapshot=True, snapshot_tag="mcp_save")
     if not wres.get("success"):
         return wres
 
-    procs = re.findall(
-        r'^\s*(?:Public|Private|Friend)?\s*(?:Static)?\s*(?:Sub|Function|Property\s+(?:Get|Let|Set))\s+([a-zA-Z0-9_]+)',
-        sanitized_code, re.MULTILINE | re.IGNORECASE
-    )
     return {
         "success": True,
         "name": clean_name,
@@ -925,7 +1051,7 @@ def save_oa_module(db_path: str, module_name: str, code: str) -> Dict[str, Any]:
 
 
 def delete_oa_object(db_path: str, object_name: str, object_type: str) -> Dict[str, Any]:
-    """Delete an OpenAccess object (Form, Report, or Module) from OA_SysAppStore (and legacy sidecar if present)."""
+    """Delete an OpenAccess object (Form, Report, or Module) from USysOA_AppStore (and legacy sidecar if present)."""
     clean_name = sanitize_oa_name(object_name)
     t = str(object_type or "").strip().lower()
     if t in ("form", "forms"):
@@ -938,13 +1064,20 @@ def delete_oa_object(db_path: str, object_name: str, object_type: str) -> Dict[s
         return {"success": False, "error": f"Invalid object_type '{object_type}'. Expected 'Form', 'Report', or 'Module'."}
 
     deleted_db = False
-    try:
-        with _connect_db(db_path) as conn:
-            deleted_db, _ = _delete_store_payload(conn, norm_type, clean_name)
-    except PermissionError as pe:
-        return {"success": False, "error": str(pe)}
-    except Exception as e:
-        logger.debug(f"DB delete warning for {norm_type}:{clean_name}: {e}")
+    if _use_core_bridge():
+        try:
+            res = core_bridge.get_client().app_delete_object(db_path, norm_type, clean_name)
+            deleted_db = bool(res.get("deleted", True))
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+    else:
+        try:
+            with _connect_db(db_path) as conn:
+                deleted_db, _ = _delete_store_payload(conn, norm_type, clean_name)
+        except PermissionError as pe:
+            return {"success": False, "error": str(pe)}
+        except Exception as e:
+            logger.debug(f"DB delete warning for {norm_type}:{clean_name}: {e}")
 
     deleted_sidecar = False
     legacy_file = os.path.join(get_oa_app_dir(db_path, folder, create=False), f"{clean_name}{ext}")
@@ -961,11 +1094,11 @@ def delete_oa_object(db_path: str, object_name: str, object_type: str) -> Dict[s
         "type": norm_type,
         "deleted_from_db": deleted_db,
         "deleted_from_sidecar": deleted_sidecar,
-        "message": f"{norm_type} '{clean_name}' deleted successfully (pre-delete snapshot saved)."
+        "message": f"{norm_type} '{clean_name}' deleted successfully."
     }
 
 
-# --- Application Config (Config:app_config) & Snapshots (OA_SysSnapshots) ---
+# --- Application Config (Config:app_config) & Snapshots (USysOA_Snapshots) ---
 
 def get_oa_config(db_path: str) -> Dict[str, Any]:
     """Read OpenAccess Studio app_config (startupForm, appTitle, runtimeMode, theme, tableLookups)."""
@@ -973,18 +1106,26 @@ def get_oa_config(db_path: str) -> Dict[str, Any]:
     cfg["tableLookups"] = {}
     has_store = False
     protected = False
-    with _connect_db(db_path) as conn:
-        store_tbl = _resolve_read_store_table(conn)
-        has_store = bool(store_tbl)
-        protected = _is_protected_runtime_db(conn, store_tbl)
-        payload, updated_utc, _ = _read_store_payload(conn, "Config", "app_config")
-        if payload and not payload.startswith(PROTECTED_ENC_PREFIX):
-            try:
-                parsed = json.loads(payload)
-                if isinstance(parsed, dict):
-                    cfg.update(parsed)
-            except Exception:
-                pass
+    if _use_core_bridge():
+        res = core_bridge.get_client().app_get_config(db_path)
+        has_store = bool(res.get("hasEmbeddedAppStore"))
+        protected = bool(res.get("protectedRuntime"))
+        parsed = res.get("config")
+        if isinstance(parsed, dict):
+            cfg.update(parsed)
+    else:
+        with _connect_db(db_path) as conn:
+            store_tbl = _resolve_read_store_table(conn)
+            has_store = bool(store_tbl)
+            protected = _is_protected_runtime_db(conn, store_tbl)
+            payload, updated_utc, _ = _read_store_payload(conn, "Config", "app_config")
+            if payload and not payload.startswith(PROTECTED_ENC_PREFIX):
+                try:
+                    parsed = json.loads(payload)
+                    if isinstance(parsed, dict):
+                        cfg.update(parsed)
+                except Exception:
+                    pass
     return {
         "success": True,
         "has_embedded_app_store": has_store,
@@ -994,7 +1135,7 @@ def get_oa_config(db_path: str) -> Dict[str, Any]:
 
 
 def save_oa_config(db_path: str, config_updates: Any, merge: bool = True) -> Dict[str, Any]:
-    """Save or merge OpenAccess Studio app_config directly into OA_SysAppStore (Config:app_config)."""
+    """Save or merge OpenAccess Studio app_config directly into USysOA_AppStore (Config:app_config)."""
     if isinstance(config_updates, str):
         config_updates = json.loads(config_updates)
     if not isinstance(config_updates, dict):
@@ -1015,6 +1156,19 @@ def save_oa_config(db_path: str, config_updates: Any, merge: bool = True) -> Dic
         else:
             final_cfg[k] = v
 
+    if _use_core_bridge():
+        try:
+            core_bridge.get_client().app_save_config(db_path, final_cfg)
+            return {
+                "success": True,
+                "storage": EMBEDDED_APP_TABLE,
+                "updated_utc": _utc_stamp(),
+                "config": final_cfg,
+                "message": "Saved OpenAccess Studio app_config in USysOA_AppStore."
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     payload = json.dumps(final_cfg, ensure_ascii=False)
     with _connect_db(db_path) as conn:
         wres = _write_store_payload(conn, "Config", "app_config", payload, create_snapshot=False)
@@ -1031,8 +1185,38 @@ def save_oa_config(db_path: str, config_updates: Any, merge: bool = True) -> Dic
 
 
 def list_oa_snapshots(db_path: str, object_name: str = "", object_type: str = "") -> Dict[str, Any]:
-    """List version snapshots recorded inside OA_SysSnapshots."""
+    """List version snapshots recorded inside USysOA_Snapshots."""
     snaps: List[Dict[str, Any]] = []
+    if _use_core_bridge():
+        client = core_bridge.get_client()
+        targets: List[Tuple[str, str]] = []
+        if object_name and object_type:
+            targets.append((object_type, object_name))
+        else:
+            for obj in client.app_list_objects(db_path, object_type or ""):
+                ot = str(obj.get("type") or "").strip()
+                on = str(obj.get("name") or "").strip()
+                if object_name and on.lower() != object_name.strip().lower():
+                    continue
+                if ot and on:
+                    targets.append((ot, on))
+        for ot, on in targets:
+            try:
+                for s in client.app_list_snapshots(db_path, ot, on):
+                    snaps.append({
+                        "snap_id": str(s.get("id") or ""),
+                        "object_type": ot,
+                        "object_name": on,
+                        "stamp": str(s.get("id") or ""),
+                        "timestamp": str(s.get("timestamp") or ""),
+                        "tag": str(s.get("tag") or ""),
+                        "size_bytes": int(s.get("sizeBytes") or 0),
+                    })
+            except Exception:
+                pass
+        snaps.sort(key=lambda x: x.get("stamp", ""), reverse=True)
+        return {"success": True, "snapshots": snaps, "total_count": len(snaps)}
+
     with _connect_db(db_path) as conn:
         if not _table_exists(conn, SNAPSHOTS_TABLE):
             return {"success": True, "snapshots": [], "total_count": 0}
@@ -1056,8 +1240,43 @@ def list_oa_snapshots(db_path: str, object_name: str = "", object_type: str = ""
     return {"success": True, "snapshots": snaps, "total_count": len(snaps)}
 
 
-def restore_oa_snapshot(db_path: str, snap_id: int) -> Dict[str, Any]:
-    """Restore a Form, Report, or Module from OA_SysSnapshots back into OA_SysAppStore."""
+def restore_oa_snapshot(
+    db_path: str,
+    snap_id: Any,
+    object_name: str = "",
+    object_type: str = "",
+) -> Dict[str, Any]:
+    """Restore a Form, Report, or Module from USysOA_Snapshots back into USysOA_AppStore."""
+    if _use_core_bridge():
+        target_stamp = str(snap_id)
+        ot = object_type.strip()
+        on = object_name.strip()
+        if not ot or not on:
+            all_snaps = list_oa_snapshots(db_path).get("snapshots") or []
+            for s in all_snaps:
+                if str(s.get("stamp")) == target_stamp or str(s.get("snap_id")) == target_stamp:
+                    ot = s["object_type"]
+                    on = s["object_name"]
+                    target_stamp = s["stamp"]
+                    break
+        if not ot or not on:
+            return {
+                "success": False,
+                "error": f"Snapshot '{snap_id}' not found. Pass object_type and object_name with the snapshot stamp ID.",
+            }
+        try:
+            core_bridge.get_client().app_restore_snapshot(db_path, ot, on, target_stamp)
+            return {
+                "success": True,
+                "restored_snap_id": target_stamp,
+                "object_type": ot,
+                "object_name": on,
+                "stamp": target_stamp,
+                "message": f"Restored {ot} '{on}' from snapshot '{target_stamp}'.",
+            }
+        except Exception as e:
+            return {"success": False, "error": str(e)}
+
     with _connect_db(db_path) as conn:
         if not _table_exists(conn, SNAPSHOTS_TABLE):
             return {"success": False, "error": f"Table '{SNAPSHOTS_TABLE}' does not exist."}
@@ -1084,13 +1303,13 @@ def restore_oa_snapshot(db_path: str, snap_id: int) -> Dict[str, Any]:
 
 
 def migrate_sidecar_to_db(db_path: str) -> Dict[str, Any]:
-    """Import all forms, reports, modules, and app_config from legacy <db>.oa_app/ into OA_SysAppStore."""
+    """Import all forms, reports, modules, and app_config from legacy <db>.oa_app/ into USysOA_AppStore."""
     base_dir = db_path + ".oa_app"
     if not os.path.exists(base_dir):
         return {"success": False, "error": f"Legacy sidecar folder not found: {base_dir}"}
 
     imported = {"Form": 0, "Report": 0, "Module": 0, "Config": 0}
-    with _connect_db(db_path) as conn:
+    if _use_core_bridge():
         for sub, ext, otype in (("forms", ".json", "Form"), ("reports", ".json", "Report"), ("modules", ".bas", "Module")):
             sub_dir = os.path.join(base_dir, sub)
             if not os.path.exists(sub_dir):
@@ -1100,7 +1319,12 @@ def migrate_sidecar_to_db(db_path: str) -> Dict[str, Any]:
                     oname = sanitize_oa_name(fn[:-len(ext)])
                     with open(os.path.join(sub_dir, fn), "r", encoding="utf-8", errors="replace") as f:
                         payload = f.read()
-                    wres = _write_store_payload(conn, otype, oname, payload, create_snapshot=False)
+                    if otype == "Form":
+                        wres = save_oa_form(db_path, oname, payload)
+                    elif otype == "Report":
+                        wres = save_oa_report(db_path, oname, payload)
+                    else:
+                        wres = save_oa_module(db_path, oname, payload)
                     if wres.get("success"):
                         imported[otype] += 1
 
@@ -1108,9 +1332,31 @@ def migrate_sidecar_to_db(db_path: str) -> Dict[str, Any]:
         if os.path.exists(cfg_file):
             with open(cfg_file, "r", encoding="utf-8") as f:
                 cfg_payload = f.read()
-            wres = _write_store_payload(conn, "Config", "app_config", cfg_payload, create_snapshot=False)
+            wres = save_oa_config(db_path, cfg_payload, merge=False)
             if wres.get("success"):
                 imported["Config"] = 1
+    else:
+        with _connect_db(db_path) as conn:
+            for sub, ext, otype in (("forms", ".json", "Form"), ("reports", ".json", "Report"), ("modules", ".bas", "Module")):
+                sub_dir = os.path.join(base_dir, sub)
+                if not os.path.exists(sub_dir):
+                    continue
+                for fn in sorted(os.listdir(sub_dir)):
+                    if fn.lower().endswith(ext):
+                        oname = sanitize_oa_name(fn[:-len(ext)])
+                        with open(os.path.join(sub_dir, fn), "r", encoding="utf-8", errors="replace") as f:
+                            payload = f.read()
+                        wres = _write_store_payload(conn, otype, oname, payload, create_snapshot=False)
+                        if wres.get("success"):
+                            imported[otype] += 1
+
+            cfg_file = os.path.join(base_dir, "app_config.json")
+            if os.path.exists(cfg_file):
+                with open(cfg_file, "r", encoding="utf-8") as f:
+                    cfg_payload = f.read()
+                wres = _write_store_payload(conn, "Config", "app_config", cfg_payload, create_snapshot=False)
+                if wres.get("success"):
+                    imported["Config"] = 1
 
     total = sum(imported.values())
     return {

@@ -1,18 +1,34 @@
 import os
 import json
-import pyodbc
-from fastmcp import FastMCP
-from win32com.client import Dispatch
-import win32com.client
+import shutil
 import tempfile
 import re
 import gc
-import pythoncom
 import time
 import logging
 from contextlib import contextmanager
 from typing import Callable, Tuple, Optional, List, Dict, Any
 
+from fastmcp import FastMCP
+
+try:
+    import pyodbc
+except ImportError:
+    pyodbc = None  # Optional legacy ODBC fallback
+
+try:
+    import win32com.client
+    from win32com.client import Dispatch
+except ImportError:
+    win32com = None
+    Dispatch = None
+
+try:
+    import pythoncom
+except ImportError:
+    pythoncom = None
+
+import core_bridge
 from graph_tools import AccessGraphEngine
 import oa_tools
 
@@ -48,16 +64,17 @@ _batch_mode_access = None
 def _com_apartment():
     """Safely initialize and uninitialize COM for the current thread."""
     co_inited = False
-    try:
-        pythoncom.CoInitialize()
-        co_inited = True
-    except Exception as e:
-        logger.debug(f"CoInitialize skipped/already initialized: {e}")
+    if pythoncom is not None:
+        try:
+            pythoncom.CoInitialize()
+            co_inited = True
+        except Exception as e:
+            logger.debug(f"CoInitialize skipped/already initialized: {e}")
     try:
         yield
     finally:
         gc.collect()
-        if co_inited:
+        if co_inited and pythoncom is not None:
             try:
                 pythoncom.CoUninitialize()
             except Exception as e:
@@ -200,6 +217,11 @@ def get_db_path(db_name: str) -> str:
 
 def get_driver() -> str:
     """Find a suitable Microsoft Access ODBC driver."""
+    if pyodbc is None:
+        raise RuntimeError(
+            "pyodbc is not installed and OpenAccess Studio executable was not found. "
+            "Set OPENACCESS_EXE to OpenAccessStudio_win64.exe (or OpenAccessStudio_win32.exe)."
+        )
     drivers = pyodbc.drivers()
     for d in (
         "Microsoft Access Driver (*.mdb, *.accdb)",
@@ -211,12 +233,56 @@ def get_driver() -> str:
     raise Exception("Microsoft Access ODBC driver not found")
 
 
+def _format_query_table(columns: List[str], rows: List[List[Any]], limit: int, truncated: bool) -> str:
+    if rows:
+        header_note = (
+            f"{len(rows)}+ rows (showing first {limit}; pass max_rows to see more)"
+            if truncated
+            else f"{len(rows)} rows"
+        )
+        result = f"Query Results ({header_note}):\n"
+        result += " | ".join(f"{col:<15}" for col in columns) + "\n"
+        result += "-" * (len(columns) * 17) + "\n"
+        for row in rows:
+            result += " | ".join(f"{str(val):<15}" for val in row) + "\n"
+        return result
+    return "No results found"
+
+
+def _is_action_sql(sql: str) -> bool:
+    s = sql.lstrip()
+    if not s:
+        return False
+    first = re.split(r"\s+", s, maxsplit=1)[0].upper()
+    return first in ("INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP", "GRANT", "REVOKE")
+
+
 def _run_query_internal(db_name: str, sql: str, max_rows: int = Config.DEFAULT_MAX_ROWS) -> str:
     """Execute any SQL query with row-cap protection and support for SELECT / PARAMETERS / TRANSFORM."""
     path = get_db_path(db_name)
+    limit = max(1, min(5000, int(max_rows or Config.DEFAULT_MAX_ROWS)))
+
+    if core_bridge.is_available():
+        try:
+            client = core_bridge.get_client()
+            clean_sql = sql.strip()
+            if _is_action_sql(clean_sql):
+                res = client.execute_command(path, clean_sql)
+                affected = res.get("recordsAffected")
+                if affected is not None and int(affected) >= 0:
+                    return f"Query executed successfully ({int(affected)} row(s) affected)"
+                return "Query executed successfully"
+            res = client.query_page(path, clean_sql, offset=0, limit=limit, include_total=False)
+            columns = [str(c.get("name") or "") for c in (res.get("columns") or [])]
+            raw_rows = res.get("rows") or []
+            rows = [list(r.get("values") or []) for r in raw_rows]
+            truncated = bool(res.get("hasMore"))
+            return _format_query_table(columns, rows, limit, truncated)
+        except Exception as e:
+            return f"Error: {str(e)}"
+
     driver = get_driver()
     conn_str = f"DRIVER={{{driver}}};DBQ={path};"
-    limit = max(1, min(5000, int(max_rows or Config.DEFAULT_MAX_ROWS)))
 
     try:
         with pyodbc.connect(conn_str) as conn:
@@ -287,7 +353,15 @@ def sanitize_access_schema(schema: str) -> str:
 
 @mcp.tool()
 def save_and_close_access_database(db_name: str, force_close: bool = False) -> dict:
-    """Save all changes and close the currently active MS Access database window matching db_name."""
+    """Save all changes and close the active OpenAccess Core handle and any MS Access window matching db_name."""
+    core_closed = core_bridge.close_active_db()
+    if win32com is None:
+        return {
+            "success": True,
+            "message": "OpenAccess Core database handle closed cleanly." if core_closed else "No active database handle was open.",
+            "lock_file_released": True,
+            "core_bridge_closed": core_closed,
+        }
     with _com_apartment():
         try:
             access_app = win32com.client.GetActiveObject("Access.Application")
@@ -338,7 +412,14 @@ def save_and_close_access_database(db_name: str, force_close: bool = False) -> d
 
 @mcp.tool()
 def force_close_access(db_name: Optional[str] = None) -> dict:
-    """Force close MS Access without saving (acQuitSaveNone), useful when VBA errors block normal close."""
+    """Release the OpenAccess Core database handle and force close MS Access if running."""
+    core_closed = core_bridge.close_active_db()
+    if win32com is None:
+        return {
+            "success": True,
+            "message": "OpenAccess Core database handle closed cleanly." if core_closed else "No active database handle was open.",
+            "core_bridge_closed": core_closed,
+        }
     with _com_apartment():
         try:
             access_app = win32com.client.GetActiveObject("Access.Application")
@@ -373,6 +454,7 @@ def create_database(db_name: str, overwrite: bool = False) -> str:
     if os.path.exists(path):
         if not overwrite:
             return f"Error: Database already exists at '{path}'. Pass overwrite=True to replace it."
+        core_bridge.close_active_db()
         if is_database_locked(path):
             return f"Error: Database '{path}' is currently locked and cannot be overwritten."
         os.remove(path)
@@ -381,20 +463,76 @@ def create_database(db_name: str, overwrite: bool = False) -> str:
     if parent_dir:
         os.makedirs(parent_dir, exist_ok=True)
 
-    with _com_apartment():
-        adox = Dispatch("ADOX.Catalog")
-        conn_str = f"Provider=Microsoft.ACE.OLEDB.12.0;Data Source={path};"
-        adox.Create(conn_str)
-    return f"Database created at: {path}"
+    # 1. Zero-Office template copy (OPENACCESS_EMPTY_TEMPLATE or empty_template.accdb next to server.py)
+    template_candidates = [
+        os.environ.get("OPENACCESS_EMPTY_TEMPLATE", "").strip().strip('"'),
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "empty_template.accdb"),
+    ]
+    for tpl in template_candidates:
+        if tpl and os.path.isfile(tpl):
+            shutil.copyfile(tpl, path)
+            return f"Database created at: {path}"
+
+    # 2. Optional legacy ADOX.Catalog fallback (requires matching-bitness ACE OLEDB)
+    if Dispatch is not None:
+        try:
+            with _com_apartment():
+                adox = Dispatch("ADOX.Catalog")
+                conn_str = f"Provider=Microsoft.ACE.OLEDB.12.0;Data Source={path};"
+                adox.Create(conn_str)
+            return f"Database created at: {path}"
+        except Exception as e:
+            return (
+                f"Error: Could not create blank .accdb without an empty template ({e}). "
+                f"Place a blank 'empty_template.accdb' next to server.py, set OPENACCESS_EMPTY_TEMPLATE, "
+                f"or create the blank database in OpenAccess Studio first."
+            )
+
+    return (
+        "Error: Creating a brand-new .accdb requires an empty template file ('empty_template.accdb' "
+        "next to server.py or OPENACCESS_EMPTY_TEMPLATE), or creating the blank file in OpenAccess Studio first."
+    )
 
 
 @mcp.tool()
 def create_table(db_name: str, table_name: str, schema: str) -> str:
-    """Create a table in the Access database."""
+    """Create a table in the Access database (automatically registers FOREIGN KEY relations in OpenAccess Core)."""
     db_path = get_db_path(db_name)
     sanitized_schema = sanitize_access_schema(schema)
-    sql = f"CREATE TABLE {_quote_ident(table_name)} ({sanitized_schema})"
 
+    if core_bridge.is_available():
+        try:
+            client = core_bridge.get_client()
+            clean_schema, fk_specs = core_bridge.parse_create_table_fks(table_name, sanitized_schema)
+            sql = f"CREATE TABLE {_quote_ident(table_name)} ({clean_schema})"
+            client.execute_command(db_path, sql)
+            fk_created = 0
+            fk_warnings: List[str] = []
+            for fk in fk_specs:
+                try:
+                    client.create_relation(
+                        db_path,
+                        fk["name"],
+                        fk["table"],
+                        fk["foreignTable"],
+                        fk["fields"],
+                        fk["attributes"],
+                    )
+                    fk_created += 1
+                except Exception as rel_ex:
+                    fk_warnings.append(f"{fk['table']}.{fk['fields'][0]['name']} -> {fk['fields'][0]['foreignName']}: {rel_ex}")
+            logger.info(f"Table '{table_name}' created successfully via OpenAccess Core ({fk_created} FK(s))")
+            msg = f"Table '{table_name}' created successfully."
+            if fk_created:
+                msg += f" Registered {fk_created} foreign key relationship(s)."
+            if fk_warnings:
+                msg += " FK warning(s): " + "; ".join(fk_warnings)
+            return msg
+        except Exception as e:
+            logger.error(f"Error creating table '{table_name}' via OpenAccess Core: {e}")
+            return f"Error creating table '{table_name}': {str(e)}"
+
+    sql = f"CREATE TABLE {_quote_ident(table_name)} ({sanitized_schema})"
     try:
         driver = get_driver()
         conn_str = f"DRIVER={{{driver}}};DBQ={db_path};"
@@ -416,6 +554,14 @@ def insert_data(db_name: str, table: str, rows: List[dict]) -> str:
     if not rows:
         return "No rows provided to insert."
     path = get_db_path(db_name)
+    if core_bridge.is_available():
+        try:
+            client = core_bridge.get_client()
+            for row in rows:
+                client.insert_row(path, table, row)
+            return f"Inserted {len(rows)} rows into '{table}'"
+        except Exception as e:
+            return f"Error inserting rows into '{table}': {str(e)}"
     driver = get_driver()
     conn_str = f"DRIVER={{{driver}}};DBQ={path};"
     quoted_table = _quote_ident(table)
@@ -471,6 +617,15 @@ def find_database(db_name: str) -> str:
 def list_tables(db_name: str, include_system: bool = False) -> str:
     """List user tables in the database (hides MSys*, USys*, ~*, and OA_Sys* internal tables by default)."""
     path = get_db_path(db_name)
+    if core_bridge.is_available():
+        try:
+            raw = core_bridge.get_client().list_tables(path, include_system=include_system)
+            table_names = [str(t.get("name") or "") for t in raw if t.get("name")]
+            if table_names:
+                return "Tables:\n" + "\n".join(f"- {name}" for name in sorted(table_names, key=str.lower))
+            return "No tables found"
+        except Exception as e:
+            return f"Error: {str(e)}"
     driver = get_driver()
     conn_str = f"DRIVER={{{driver}}};DBQ={path};"
     try:
@@ -497,6 +652,14 @@ def list_queries(db_name: str) -> str:
     path = get_db_path(db_name)
     if not os.path.exists(path):
         return f"Error: Database not found at {path}"
+    if core_bridge.is_available():
+        try:
+            names = core_bridge.get_client().list_queries(path)
+            if names:
+                return "Queries:\n" + "\n".join(f"- {n}" for n in sorted(set(names), key=str.lower))
+            return "No saved queries found"
+        except Exception as e:
+            return f"Error: {str(e)}"
     names: List[str] = []
     # 1. Headless DAO path (returns all Access QueryDefs cleanly)
     try:
@@ -605,6 +768,15 @@ def save_query(db_name: str, query_name: str, sql: str) -> str:
             return f"Error: {msg}"
 
     sql_fixed = fix_access_sql_syntax(sql)
+
+    # 0. Primary: Native OpenAccess Studio --pipe bridge (0% Office/DAO)
+    if core_bridge.is_available():
+        try:
+            core_bridge.get_client().save_query_def(path, query_name, sql_fixed)
+            return f"Query '{query_name}' saved successfully"
+        except Exception as e:
+            logger.error(f"Error saving query '{query_name}' via OpenAccess Core: {e}")
+            return f"Error saving query '{query_name}': {str(e)}"
 
     # 1. Fast headless DAO path (does not corrupt quotes or spawn Access GUI)
     with _com_apartment():
@@ -761,8 +933,18 @@ def _get_or_build_graph(db_name: str, force_refresh: bool = False) -> AccessGrap
     engine = AccessGraphEngine(path)
     extracted = False
 
-    # 1. Primary: Headless DAO.DBEngine inside safe COM apartment
-    with _com_apartment():
+    # 0. Primary: Native OpenAccess Studio --pipe bridge (0% Office/ODBC)
+    if core_bridge.is_available():
+        try:
+            engine.extract_from_core(core_bridge.get_client(), path)
+            extracted = True
+            logger.info(f"Graph extracted via OpenAccess Core bridge for {db_name}")
+        except Exception as e:
+            logger.warning(f"OpenAccess Core graph extraction failed: {e}")
+
+    # 1. Legacy fallback: Headless DAO.DBEngine inside safe COM apartment
+    if not extracted and win32com is not None:
+      with _com_apartment():
         for engine_progid in ("DAO.DBEngine.120", "DAO.DBEngine.36", "DAO.DBEngine"):
             try:
                 dbe = win32com.client.Dispatch(engine_progid)
@@ -913,11 +1095,67 @@ def generate_interactive_graph_html(db_name: str, output_file: str = "database_g
 # --- OpenAccess Studio Native Object Management (Single-File USysOA_AppStore — slice-9.0) ---
 
 def _oa_inspect_source_schema(db_path: str, source_name: str) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Read columns and enriched foreign keys (including smart display_column from parent table) via pyodbc."""
+    """Read columns and enriched foreign keys (including smart display_column from parent table)."""
     cols: List[Dict[str, Any]] = []
     fks: List[Dict[str, Any]] = []
     if not source_name or not os.path.exists(db_path):
         return cols, fks
+
+    if core_bridge.is_available():
+        client = core_bridge.get_client()
+        try:
+            tinfo = client.get_table(db_path, source_name)
+            for c in (tinfo.get("columns") or []):
+                ctype = str(c.get("dataType") or "TEXT")
+                cols.append({
+                    "name": str(c.get("name") or ""),
+                    "type": ctype,
+                    "is_autonumber": bool(c.get("autoNumber")) or ("counter" in ctype.lower()),
+                })
+        except Exception:
+            pass
+        if not cols:
+            try:
+                qp = client.query_page(db_path, source_name, offset=0, limit=1, include_total=False)
+                for c in (qp.get("columns") or []):
+                    cols.append({
+                        "name": str(c.get("name") or ""),
+                        "type": str(c.get("dataType") or "TEXT"),
+                        "is_autonumber": False,
+                    })
+            except Exception:
+                pass
+        try:
+            parent_cols_cache: Dict[str, List[Dict[str, Any]]] = {}
+            for rel in client.list_relations(db_path):
+                ftbl = str(rel.get("foreignTable") or "")
+                if ftbl.lower() != source_name.lower():
+                    continue
+                ptbl = str(rel.get("table") or "")
+                if ptbl not in parent_cols_cache:
+                    try:
+                        pinfo = client.get_table(db_path, ptbl)
+                        parent_cols_cache[ptbl] = [
+                            {"name": str(pc.get("name") or ""), "type": str(pc.get("dataType") or "TEXT")}
+                            for pc in (pinfo.get("columns") or [])
+                        ]
+                    except Exception:
+                        parent_cols_cache[ptbl] = []
+                for fld in (rel.get("fields") or []):
+                    pcol = str(fld.get("name") or "")
+                    fcol = str(fld.get("foreignName") or "")
+                    if pcol and fcol:
+                        disp_col = oa_tools.pick_smart_display_column(parent_cols_cache[ptbl], pcol)
+                        fks.append({
+                            "primary_table": ptbl,
+                            "primary_column": pcol,
+                            "foreign_column": fcol,
+                            "display_column": disp_col,
+                        })
+        except Exception:
+            pass
+        return cols, fks
+
     driver = get_driver()
     conn_str = f"DRIVER={{{driver}}};DBQ={db_path};"
     with pyodbc.connect(conn_str) as conn:
@@ -1078,9 +1316,9 @@ def oa_list_snapshots(db_name: str, object_name: str = "", object_type: str = ""
 
 
 @mcp.tool()
-def oa_restore_snapshot(db_name: str, snap_id: int) -> dict:
+def oa_restore_snapshot(db_name: str, snap_id: Any, object_name: str = "", object_type: str = "") -> dict:
     """Restore a Form, Report, or Module version from USysOA_Snapshots back into USysOA_AppStore."""
-    return oa_tools.restore_oa_snapshot(get_db_path(db_name), snap_id=snap_id)
+    return oa_tools.restore_oa_snapshot(get_db_path(db_name), snap_id=snap_id, object_name=object_name, object_type=object_type)
 
 
 @mcp.tool()
@@ -1449,7 +1687,28 @@ def oa_validate_app_object(db_name: str, object_name: str, object_type: str = "F
     """Validate an OpenAccess Form or Report in USysOA_AppStore against live DB tables/queries and attached VBA modules."""
     path = get_db_path(db_name)
     available_sources: Dict[str, List[str]] = {}
-    if os.path.exists(path):
+    if os.path.exists(path) and core_bridge.is_available():
+        try:
+            client = core_bridge.get_client()
+            for t in client.list_tables(path, include_system=False):
+                tname = str(t.get("name") or "")
+                if not tname:
+                    continue
+                try:
+                    tinfo = client.get_table(path, tname)
+                    available_sources[tname] = [str(c.get("name") or "") for c in (tinfo.get("columns") or []) if c.get("name")]
+                except Exception:
+                    available_sources[tname] = []
+            for qname in client.list_queries(path):
+                if not available_sources.get(qname):
+                    try:
+                        qp = client.query_page(path, qname, offset=0, limit=1, include_total=False)
+                        available_sources[qname] = [str(c.get("name") or "") for c in (qp.get("columns") or []) if c.get("name")]
+                    except Exception:
+                        available_sources[qname] = []
+        except Exception as e:
+            logger.warning(f"Core schema scan warning during validation: {e}")
+    elif os.path.exists(path):
         try:
             driver = get_driver()
             conn_str = f"DRIVER={{{driver}}};DBQ={path};"

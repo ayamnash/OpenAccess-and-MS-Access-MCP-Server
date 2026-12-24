@@ -517,6 +517,138 @@ class AccessGraphEngine:
                     if tgt:
                         self._add_edge({"source": src_id, "target": tgt, "type": "USES_SOURCE", "label": lbl})
 
+    def extract_from_core(self, core_client, db_path: str) -> None:
+        """Primary native extraction via OpenAccess Studio --pipe JSON-RPC (0% Office/ODBC)."""
+        raw_tables = core_client.list_tables(db_path, include_system=False)
+        tables = [str(t.get("name") or "") for t in raw_tables if t.get("name") and not _is_internal_table(str(t.get("name")))]
+
+        for tname in tables:
+            fields_list = []
+            pk_fields = set()
+            try:
+                tinfo = core_client.get_table(db_path, tname)
+                pk_fields = set(str(p) for p in (tinfo.get("primaryKey") or []) if p)
+                for col in (tinfo.get("columns") or []):
+                    cname = str(col.get("name") or "")
+                    ctype = str(col.get("dataType") or "TEXT")
+                    is_pk = cname in pk_fields
+                    is_auto = bool(col.get("autoNumber")) or ("COUNTER" in ctype.upper())
+                    fields_list.append({
+                        "name": cname,
+                        "type": ctype,
+                        "is_pk": is_pk,
+                        "is_autonumber": is_auto,
+                        "required": not bool(col.get("nullable", True)),
+                    })
+            except Exception as e:
+                logger.debug(f"Core get_table failed for {tname}: {e}")
+
+            self.table_schemas[tname] = {
+                "name": tname,
+                "fields": fields_list,
+                "pk": list(pk_fields),
+            }
+            self._register_node({
+                "id": f"table:{tname}",
+                "label": tname,
+                "type": "table",
+                "object_name": tname,
+                "fields": fields_list,
+                "field_count": len(fields_list),
+                "pk": list(pk_fields),
+            })
+
+        # Relations via OpenAccess Core rel.list
+        try:
+            for rel in core_client.list_relations(db_path):
+                ptbl = str(rel.get("table") or "")
+                ftbl = str(rel.get("foreignTable") or "")
+                src_node = self._find_node("table", ptbl)
+                dst_node = self._find_node("table", ftbl)
+                if not src_node or not dst_node:
+                    continue
+                fpairs = []
+                labels = []
+                for fld in (rel.get("fields") or []):
+                    pcol = str(fld.get("name") or "")
+                    fcol = str(fld.get("foreignName") or "")
+                    if pcol and fcol:
+                        fpairs.append({"primary_field": pcol, "foreign_field": fcol})
+                        labels.append(f"{pcol} = {fcol}")
+                if fpairs:
+                    self._add_edge({
+                        "source": src_node,
+                        "target": dst_node,
+                        "type": "FOREIGN_KEY",
+                        "label": ", ".join(labels),
+                        "field_pairs": fpairs,
+                        "cardinality": "1:N",
+                    })
+        except Exception as e:
+            logger.debug(f"Core list_relations warning: {e}")
+
+        # Saved queries with full SQL via query.list + query.getDef
+        try:
+            for qname in core_client.list_queries(db_path):
+                if _is_internal_table(qname):
+                    continue
+                sql_text = ""
+                try:
+                    qdef = core_client.get_query_def(db_path, qname)
+                    sql_text = str(qdef.get("sql") or "")
+                except Exception:
+                    pass
+                ref_tables = _clean_sql_for_tables(sql_text) if sql_text else []
+                q_node_id = f"query:{qname}"
+                self._register_node({
+                    "id": q_node_id,
+                    "label": qname,
+                    "type": "query",
+                    "object_name": qname,
+                    "sql": sql_text,
+                    "referenced_tables": ref_tables,
+                })
+                for rt in ref_tables:
+                    target = self._find_node("table", rt) or self._find_node("query", rt)
+                    if target and target != q_node_id:
+                        self._add_edge({
+                            "source": q_node_id,
+                            "target": target,
+                            "type": "QUERIES_TABLE",
+                            "label": "queries",
+                        })
+        except Exception as e:
+            logger.debug(f"Core list_queries warning: {e}")
+
+        self._infer_missing_foreign_keys()
+
+        # OpenAccess App Store objects (Forms, Reports, Modules)
+        rows = []
+        try:
+            for obj in core_client.app_list_objects(db_path, ""):
+                otype = str(obj.get("type") or "").strip()
+                oname = str(obj.get("name") or "").strip()
+                if not otype or not oname:
+                    continue
+                tl = otype.lower()
+                try:
+                    if tl == "form":
+                        res = core_client.app_get_form(db_path, oname)
+                        rows.append(("Form", oname, json.dumps(res.get("definition") or {}, ensure_ascii=False)))
+                    elif tl == "report":
+                        res = core_client.app_get_report(db_path, oname)
+                        rows.append(("Report", oname, json.dumps(res.get("definition") or {}, ensure_ascii=False)))
+                    elif tl == "module":
+                        res = core_client.app_get_module(db_path, oname)
+                        rows.append(("Module", oname, str(res.get("code") or "")))
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.debug(f"Core app_list_objects warning: {e}")
+
+        if rows:
+            self._ingest_oa_app_store_rows(rows, storage_name="USysOA_AppStore")
+
     def extract_from_pyodbc(self, pyodbc_conn) -> None:
         """Fallback extraction using ODBC driver when COM is not active."""
         cursor = pyodbc_conn.cursor()
